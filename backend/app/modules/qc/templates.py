@@ -1,4 +1,4 @@
-"""Template registration, reviewed mappings and immutable releases."""
+"""Template registration and reviewed mappings; used versions remain immutable."""
 from datetime import datetime
 from typing import Literal
 from uuid import uuid4
@@ -7,12 +7,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 from sqlalchemy.exc import IntegrityError
 from app.auth.security import current_user, require
 from app.core.database import get_db
 from app.core.paths import FRONTEND_ROOT
 from app.integrations.google import sheets
 from app.modules.qc.template_models import QCTemplate
+from app.modules.qc.models import QualityCheck
 from app.modules.qc.schemas import CheckType, ObjectType
 from app.modules.qc.service import valid_combination
 from app.modules.products.models import Product
@@ -63,11 +65,16 @@ class TemplateInput(BaseModel):
         return self
 
 
-def record(row):
-    return {name: getattr(row, name) for name in ('id', 'form_code', 'form_name', 'check_type',
+def used_templates(db, identifiers, lock=False):
+    statement = select(QualityCheck.template_id).where(QualityCheck.template_id.in_(identifiers))
+    return set(db.scalars(statement.limit(1).with_for_update() if lock else statement.distinct()))
+
+
+def record(row, used=False):
+    return {'is_used':used, **{name: getattr(row, name) for name in ('id', 'form_code', 'form_name', 'check_type',
         'object_type', 'product_id', 'spreadsheet_id', 'sheet_id', 'version', 'status',
         'created_by', 'created_at', 'updated_at', 'approved_by', 'approved_at', 'source_hash',
-        'source_checked_at', 'source_matches')}
+        'source_checked_at', 'source_matches')}}
 
 
 @router.get('/qc/templates')
@@ -78,13 +85,14 @@ def page(user=Depends(manager)):
 @router.get('/api/qc/templates')
 def listing(q: str = Query('', max_length=100), page: int = Query(1, ge=1),
             size: int = Query(20, ge=1, le=50), user=Depends(manager), db=Depends(get_db)):
-    statement = select(QCTemplate)
+    statement = select(QCTemplate).options(defer(QCTemplate.field_mapping), defer(QCTemplate.source_snapshot))
     if q.strip():
         statement = statement.where(QCTemplate.form_code.contains(q.strip(), autoescape=True) |
                                     QCTemplate.form_name.contains(q.strip(), autoescape=True))
     rows = db.scalars(statement.order_by(QCTemplate.created_at.desc(), QCTemplate.id)
                       .offset((page - 1) * size).limit(size + 1)).all()
-    return {'items': [record(row) for row in rows[:size]], 'has_more': len(rows) > size, 'page': page}
+    used = used_templates(db, [row.id for row in rows[:size]]) if rows else set()
+    return {'items': [record(row, row.id in used) for row in rows[:size]], 'has_more': len(rows) > size, 'page': page}
 
 
 @router.post('/api/qc/templates/inspect')
@@ -119,8 +127,9 @@ def save(db, user, data, identifier=None):
             raise HTTPException(404, 'Không tìm thấy template QC.')
         if not data.expected_updated_at or data.expected_updated_at != row.updated_at:
             raise HTTPException(409, 'Template đã thay đổi. Hãy tra cứu và mở lại trước khi lưu.')
-        if row.approved_at:
-            raise HTTPException(409, 'Template đã phê duyệt là bất biến. Hãy tạo phiên bản mới.')
+        editable(db, row)
+        if data.version != row.version:
+            raise HTTPException(422, 'Sửa template giữ nguyên phiên bản. Dùng Tạo phiên bản mới nếu muốn phát hành version khác.')
     else:
         row = QCTemplate(id=str(uuid4()), created_by=user.id, created_at=now)
     if db.scalar(select(QCTemplate.id).where(QCTemplate.spreadsheet_id == source['spreadsheet_id'],
@@ -132,6 +141,10 @@ def save(db, user, data, identifier=None):
     row.spreadsheet_id = source['spreadsheet_id']
     row.sheet_id = source['sheet_id']
     row.updated_at = now
+    row.approved_by = row.approved_at = None
+    row.source_checked_at = None
+    db.add(Audit(user_id=user.id, action='QC_TEMPLATE_UPDATE' if identifier else 'QC_TEMPLATE_CREATE',
+                 entity_id=row.id, details={'version':row.version}))
     if changed_source or row.field_mapping:
         row.field_mapping = row.source_snapshot = row.source_hash = None
         row.source_matches = None
@@ -174,25 +187,25 @@ def template(db, identifier, expected=None, lock=False):
     return row
 
 
-def editable(row):
-    if row.approved_at or row.status == 'ACTIVE':
-        raise HTTPException(409, 'Template đã phê duyệt không được sửa. Hãy tạo phiên bản mới với file và mapping riêng.')
+def editable(db, row):
+    if row.id in used_templates(db, [row.id], lock=True):
+        raise HTTPException(409, 'Template đã được sử dụng trên phiếu QC. Hãy tạo phiên bản mới; không sửa phiên bản đang có hồ sơ sử dụng.')
 
 
 @router.get('/api/qc/templates/{identifier}/mapping')
 def get_mapping(identifier: str, user=Depends(manager), db=Depends(get_db)):
     row = template(db, identifier)
-    return {**record(row), 'mapping':row.field_mapping, 'snapshot':row.source_snapshot, 'sources':mapping.SOURCES}
+    return {**record(row, row.id in used_templates(db, [row.id])), 'mapping':row.field_mapping, 'snapshot':row.source_snapshot, 'sources':mapping.SOURCES}
 
 
 @router.post('/api/qc/templates/{identifier}/suggest')
 @measure('qc.template.mapping.suggest')
 def suggest_mapping(identifier: str, action: ReleaseAction, user=Depends(manager), db=Depends(get_db)):
-    row = template(db, identifier, action.expected_updated_at)
-    editable(row)
+    row = template(db, identifier, action.expected_updated_at, lock=True)
+    editable(db, row)
     source = sheets.first_tab(db, user, row.spreadsheet_id, True)
     row = template(db, identifier, action.expected_updated_at, lock=True)
-    editable(row)
+    editable(db, row)
     return {**mapping.suggest(source), 'snapshot':mapping.snapshot(source),
             'source_hash':mapping.source_hash(source), 'sources':mapping.SOURCES}
 
@@ -200,8 +213,8 @@ def suggest_mapping(identifier: str, action: ReleaseAction, user=Depends(manager
 @router.put('/api/qc/templates/{identifier}/mapping')
 @measure('qc.template.mapping.save_approve')
 def save_mapping(identifier: str, data: MappingSave, user=Depends(manager), db=Depends(get_db)):
-    row = template(db, identifier, data.expected_updated_at)
-    editable(row)
+    row = template(db, identifier, data.expected_updated_at, lock=True)
+    editable(db, row)
     with measure('qc.template.google.read'):
         source = sheets.first_tab(db, user, row.spreadsheet_id, True)
     if mapping.source_hash(source) != data.source_hash:
@@ -212,7 +225,7 @@ def save_mapping(identifier: str, data: MappingSave, user=Depends(manager), db=D
     with measure('qc.template.mapping.validate', fields=len(data.fields)):
         validated = mapping.validate(source, reviewed, row.check_type, approve=True)
     row = template(db, identifier, data.expected_updated_at, lock=True)
-    editable(row)
+    editable(db, row)
     row.field_mapping = validated
     row.source_snapshot = mapping.snapshot(source)
     row.source_hash = data.source_hash
@@ -246,16 +259,16 @@ def check_source(db, user, identifier, expected):
         db.add(Audit(user_id=user.id, action='QC_TEMPLATE_SOURCE_CHANGED', entity_id=row.id,
                      details={'source_hash':row.source_hash}))
         db.commit()
-        raise HTTPException(409, 'Google Sheets đã khác bản chụp đã lưu. Đã ngừng kích hoạt; hãy tạo phiên bản mới hoặc đọc lại mapping nếu chưa phê duyệt.')
+        raise HTTPException(409, 'Google Sheets đã khác bản chụp đã lưu. Đã ngừng kích hoạt; nếu chưa có phiếu sử dụng, tải lại mapping và lưu trên version này; nếu đã dùng, tạo phiên bản mới.')
     return row
 
 
 @router.post('/api/qc/templates/{identifier}/approve')
 @measure('qc.template.approve')
 def approve(identifier: str, action: ReleaseAction, user=Depends(manager), db=Depends(get_db)):
-    editable(template(db, identifier, action.expected_updated_at))
+    editable(db, template(db, identifier, action.expected_updated_at, lock=True))
     row = check_source(db, user, identifier, action.expected_updated_at)
-    editable(row)
+    editable(db, row)
     fields = [{key:value for key,value in item.items() if key in mapping.MappingField.model_fields}
               for item in row.field_mapping['fields']]
     mapping.validate(row.source_snapshot, mapping.MappingInput(fields=fields), row.check_type, approve=True)
@@ -273,7 +286,7 @@ def approve(identifier: str, action: ReleaseAction, user=Depends(manager), db=De
 def verify(identifier: str, action: ReleaseAction, user=Depends(manager), db=Depends(get_db)):
     row = check_source(db, user, identifier, action.expected_updated_at)
     db.commit()
-    return record(row)
+    return record(row, row.id in used_templates(db, [row.id]))
 
 
 class StatusAction(ReleaseAction):
@@ -288,6 +301,7 @@ class SignatureLocation(ReleaseAction):
 @router.post('/api/qc/templates/{identifier}/signature-location')
 @measure('qc.template.signature.approve')
 def signature_location(identifier: str, action: SignatureLocation, user=Depends(manager), db=Depends(get_db)):
+    editable(db, template(db, identifier, action.expected_updated_at, lock=True))
     row = check_source(db, user, identifier, action.expected_updated_at)
     if not row.approved_at or row.field_mapping.get('signature_cell'):
         raise HTTPException(409, 'Chỉ bổ sung lần đầu vị trí chữ ký cho mẫu đã duyệt; đổi vị trí cần phiên bản mới.')
@@ -317,4 +331,4 @@ def change_status(identifier: str, action: StatusAction, user=Depends(manager), 
     row.updated_at = datetime.utcnow()
     db.add(Audit(user_id=user.id, action='QC_TEMPLATE_STATUS', entity_id=row.id, details={'status':row.status}))
     db.commit()
-    return record(row)
+    return record(row, row.id in used_templates(db, [row.id]))

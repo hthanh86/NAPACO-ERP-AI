@@ -35,12 +35,12 @@ def machines(q:str=Query('',max_length=200),page:int=Query(1,ge=1),size:int=Quer
 @router.get(PREFIX+'/context')
 def context(run_id:str=Query(min_length=1,max_length=100),machine_id:str=Query(min_length=1,max_length=100),
         setup_id:str|None=Query(None,max_length=100),until:datetime|None=None,since:datetime|None=None,
-        edit_id:str|None=Query(None,max_length=100),
+        edit_id:str|None=Query(None,max_length=100),journal_id:str|None=Query(None,max_length=100),
         user=Depends(access),db=Depends(get_db)):
     ready(db)
     if until and not until.tzinfo:service.fail('Giờ kết thúc cần múi giờ.')
     if since and not since.tzinfo:service.fail('Giờ bắt đầu cần múi giờ.')
-    return service.context(db,run_id,machine_id,setup_id,until,edit_id,since)
+    return service.context(db,run_id,machine_id,setup_id,until,edit_id,since,journal_id)
 
 
 @router.get(PREFIX+'/history')

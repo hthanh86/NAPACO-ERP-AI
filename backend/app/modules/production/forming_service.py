@@ -4,6 +4,7 @@ All mutations belong to allocation_api.write's shared lock/transaction. Planning
 parameters are reference-only; unknown actual measures remain NULL.
 """
 from datetime import datetime,time,timedelta
+import json
 from fastapi import HTTPException
 from sqlalchemy import select,func,literal_column
 from app.auth.models import User
@@ -40,7 +41,7 @@ def episode_choices(db,run_id,machine_id):
     return {'items':items,'has_more':len(rows)>100}
 
 
-def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=None):
+def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=None,journal_id=None):
     current=machine(db,machine_id);run=runs.run_lock(db,run_id,readonly=True);release.require_released(run)
     if run.status==runs.ENDED:fail('LSX đã kết thúc chỉ xem lịch sử.',409)
     assigned=release.assignment(db,run_id,'forming')
@@ -94,11 +95,16 @@ def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=Non
         except HTTPException as error:
             if error.status_code not in {404,409,422}:raise
             blocked=error.detail
-    evidence=evidence_records(db,setup.id) if setup else []
+    evidence=evidence_records(db,setup.id,edit_id or journal_id) if setup else []
+    attached=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('qc_evidence_ids',[]) if previous else []
+    if attached:
+        existing={q['id'] for q in evidence}
+        evidence.extend(q for q in read_evidence(db,evidence_query().where(QC.id.in_(attached))) if q['id'] not in existing)
     return {'run_id':run.id,'official_code':run.official_code,'run_version':run.version,'status':run.status,
         'machine':{'id':current.id,'name':current.name},'assignment_id':assigned.id,
         'episode':samples.episode_record(db,setup) if setup else None,'episodes':choices,
-        'sample_basis':basis,'qc_evidence':evidence,'qc_required':False,'blocked_reason':blocked,'reconciliation_only':reconciliation_only,'today':today.isoformat(),
+        'sample_basis':basis,'qc_evidence':evidence,'available_qc':available_evidence(db,run_id,machine_id),
+        'qc_required':False,'blocked_reason':blocked,'reconciliation_only':reconciliation_only,'today':today.isoformat(),
         'defaults':{'start':start_default.replace(tzinfo=runs.ZONE),'end':(previous.shift_end if previous else cutoff).replace(tzinfo=runs.ZONE),
             'parameters':(previous.shift_snapshot or {}).get('parameters',{}) if previous else {},'ng_sheets':previous.ng if previous else 0},
         'reference_parameters':run.run_snapshot.get('parameters',{}),'calendar':calendar(db,current),
@@ -115,6 +121,28 @@ def save(db,user,run_id,data,edit_id=None):
     assigned=release.assignment(db,run_id,'forming')
     if not assigned or assigned.id!=data.assignment_id or assigned.machine_id!=data.machine_id or run.machine_id!=data.machine_id:
         fail('Phân công đã thay đổi; nạp lại đúng LSX/máy.',409)
+    selected={reference.qc_id:reference.version for reference in data.qc_evidence}
+    if len(selected)!=len(data.qc_evidence):fail('Phiếu QC bị chọn trùng.',422)
+    # Forms created while entering this diary already carry its provisional ID.
+    # Validate those implicit links too, so reusing a provisional ID cannot claim
+    # evidence that another diary has explicitly taken in the meantime.
+    metadata=QC.form_data[samples.SAMPLE]
+    implicit=set(db.scalars(select(QC.id).where(QC.production_order_id==run_id,
+        metadata['journal_id'].as_string()==(edit_id or data.id),metadata['state'].as_string()!='cancelled')))
+    references=[];types=set();identifiers=set()
+    for identifier in sorted(set(selected)|implicit):
+        obj=samples.qc_lock(db,identifier,selected.get(identifier))
+        source=db.get(Setup,obj.object_id)
+        if (obj.production_order_id!=run_id or obj.object_type!='SETUP' or not source or
+                source.machine_id!=data.machine_id or source.stage!='Định hình'):
+            fail('Phiếu QC phải thuộc cùng LSX và máy định hình.',409)
+        if samples.sample(obj).get('state')=='cancelled':fail('Không dùng phiếu QC đã hủy.',409)
+        if obj.check_type not in {'QC ĐẦU CA','QC GIỮA CA','QC CUỐI CA'}:fail('Loại phiếu QC không phù hợp nhật ký.',422)
+        if obj.id in identifiers or obj.check_type in types:fail('Chỉ chọn một phiếu cho mỗi loại QC.',422)
+        linked=samples.linked_logs(db,obj,lock=True)
+        if linked and linked!=edit_id:fail('Phiếu QC đã gắn với nhật ký khác. Hãy lập phiếu mới.',409)
+        identifiers.add(obj.id);types.add(obj.check_type)
+        references.append({'qc_id':obj.id,'version':samples.sample(obj)['version'],'check_type':obj.check_type,'setup_id':obj.object_id})
     setup=samples.setup_lock(db,data.setup_id) if data.setup_id else None
     if setup and (setup.production_order_id!=run_id or setup.machine_id!=data.machine_id or setup.stage!='Định hình'):
         fail('Bằng chứng QC không thuộc LSX/máy định hình này.',409)
@@ -122,6 +150,9 @@ def save(db,user,run_id,data,edit_id=None):
     if setup and not edit_id and episode.get('closed_at'):fail('Đợt chạy đã đóng; chọn đợt mới cho nhật ký này.',409)
     if setup and episode['version']!=data.episode_version:fail('Đợt chạy đã thay đổi; nạp lại trước khi lưu.',409)
     previous=db.get(FormingLog,edit_id) if edit_id else None
+    if previous:
+        attached=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('qc_evidence_ids',[])
+        if (set(attached)|implicit)!=identifiers:fail('Không đổi liên kết bằng chứng QC của nhật ký đã lưu.',409)
     old_calendar=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('calendar') if previous else None
     if edit_id:
         if not data.edit_reason.strip():fail('Sửa nhật ký cần lý do rõ ràng.')
@@ -147,25 +178,63 @@ def save(db,user,run_id,data,edit_id=None):
     payload['run_version']=run.version;payload['note']=data.note.strip() or 'Nhật ký định hình'
     result=runs.save_shift(db,user,run_id,ShiftInput(**payload),edit_id,require_sample=False)
     log=db.get(FormingLog,result['id'])
+    interval_seconds=(log.shift_end-log.shift_start).total_seconds()
+    calculated_seconds=float((runs.D(data.good_sheets)+runs.D(data.ng_sheets))*runs.D(data.seconds_per_cycle)) if data.seconds_per_cycle is not None else None
     log.shift_snapshot={**log.shift_snapshot,'forming_entry_v1':{'episode_action':data.episode_action,
         'calendar':old_calendar or calendar(db,current),'source_hash':data.source_hash,
         'entry_method':'machine_first','edit_reason':data.edit_reason,'qc_policy':'evidence_optional',
         'qc_reference':{'setup_id':setup.id,'journal_id':log.id},
+        'qc_evidence_ids':sorted(identifiers),'qc_evidence':references,
+        'timing_calculation':{'basis':'entered_speed_x_total_sheets','interval_seconds':interval_seconds,
+            'calculated_seconds':calculated_seconds,
+            'remaining_seconds':interval_seconds-calculated_seconds if calculated_seconds is not None else None},
         'actual_parameters_basis':'operator_reported_or_unknown'}}
     if data.episode_action=='close' and not episode.get('closed_at'):
         samples.close_episode(db,user,setup.id,SampleVersion(version=episode['version'],note=data.note.strip() or 'Đóng đợt khi chốt nhật ký'),
             closed_at=runs.local(data.end))
     audit(db,user,'FORMING_ENTRY_EDIT' if edit_id else 'FORMING_ENTRY_CREATE',log.id,
-        {'run_id':run_id,'machine_id':current.id,'qc_id':data.sample_qc_id,'episode_action':data.episode_action,'edit_reason':data.edit_reason})
+        {'run_id':run_id,'machine_id':current.id,'qc_id':data.sample_qc_id,'qc_evidence_ids':sorted(identifiers),
+         'episode_action':data.episode_action,'edit_reason':data.edit_reason})
     db.flush();return {**runs.shift_detail(db,log.id),'official_code':run.official_code,'run_version':run.version}
 
 
-def evidence_records(db,setup_id):
-    rows=db.scalars(select(QC).where(QC.object_type=='SETUP',QC.object_id==setup_id)
-        .order_by(QC.checked_at.desc(),QC.id.desc()).limit(100))
-    return [{'id':q.id,'journal_id':samples.sample(q).get('journal_id'),'check_type':q.check_type,'result':q.result,
-        'state':samples.sample(q).get('state','legacy_unverified'),
-        'signatures':sorted(samples.sample(q).get('signatures',{}))} for q in rows if samples.sample(q)]
+def evidence_query():
+    metadata=QC.form_data[samples.SAMPLE]
+    return select(QC.id,QC.check_type,QC.result,QC.quantity,QC.object_id.label('setup_id'),QC.checked_at,
+        metadata['version'].as_integer().label('version'),
+        metadata['journal_id'].as_string().label('journal_id'),
+        metadata['state'].as_string().label('state'),metadata['decision'].as_string().label('decision'),
+        func.json_keys(metadata['signatures']).label('signatures')).where(
+            QC.object_type=='SETUP',metadata['version'].as_integer().is_not(None))
+
+
+def evidence_records(db,setup_id,journal_id=None):
+    query=evidence_query().where(QC.object_id==setup_id)
+    if journal_id:query=query.where(QC.form_data[samples.SAMPLE]['journal_id'].as_string()==journal_id)
+    return read_evidence(db,query)
+
+
+def available_evidence(db,run_id,machine_id):
+    metadata=QC.form_data[samples.SAMPLE]
+    linked=select(FormingLog.id).where(samples.forming_evidence_link(QC.id,metadata['journal_id'].as_string())).correlate(QC).exists()
+    query=evidence_query().join(Setup,Setup.id==QC.object_id).where(
+        QC.production_order_id==run_id,Setup.production_order_id==run_id,Setup.machine_id==machine_id,
+        Setup.stage=='Định hình',metadata['state'].as_string()!='cancelled',~linked)
+    return read_evidence(db,query)
+
+
+def read_evidence(db,query):
+    # Sort only small IDs; MySQL can otherwise carry large JSON blobs into filesort
+    # even when the SELECT projects just metadata extracted from FORM_DATA.
+    # LIMIT with MySQL's unlimited value prevents merging this derived table:
+    # JSON filtering finishes before filesort sees just IDs and timestamps.
+    matched=query.with_only_columns(QC.id,QC.checked_at).limit(18446744073709551615).subquery()
+    identifiers=list(db.scalars(select(matched.c.id).order_by(matched.c.checked_at.desc(),matched.c.id.desc()).limit(100)))
+    if not identifiers:return []
+    by_id={row['id']:row for row in db.execute(query.where(QC.id.in_(identifiers))).mappings()}
+    rows=[by_id[identifier] for identifier in identifiers if identifier in by_id]
+    return [{**row,'signatures':sorted(json.loads(row['signatures']) if isinstance(row['signatures'],str)
+        else row['signatures'] or [])} for row in rows]
 
 
 def ensure_evidence_episode(db,user,run,machine_id,*,start=None):
@@ -212,11 +281,20 @@ def summary(db,run_id):
         .join(FormingLog,FormingLog.id==ShiftItem.log_id).where(FormingLog.production_order_id==run_id).group_by(ShiftItem.order_line_id))}
     items=runs.run_items(db,run_id,all_items=True)
     material=source_contexts(db,[run_id])[run_id]
+    from app.modules.materials.receiving.models import FilmReceipt
+    from app.modules.materials.purchasing.models import FilmLine
+    from app.modules.materials.models import FilmMaterial
+    receipt_ids=[lot['receipt_id'] for lot in material['lots']]
+    descriptions={row['id']:dict(row) for row in db.execute(select(FilmReceipt.id,FilmLine.resin,
+        FilmMaterial.grade,FilmMaterial.color,FilmMaterial.thickness,FilmMaterial.width)
+        .join(FilmLine,FilmLine.id==FilmReceipt.line_id).join(FilmMaterial,FilmMaterial.id==FilmLine.material_id)
+        .where(FilmReceipt.id.in_(receipt_ids))).mappings()} if receipt_ids else {}
     return {'run_id':run.id,'official_code':run.official_code,**dict(header),
-        'items':[{'order_line_id':i.order_line_id,'product_id':i.product_id,'enabled':i.enabled,'planned_qty':i.planned_qty,
+        'items':[{'order_line_id':i.order_line_id,'product_id':i.product_id,'name':i.snapshot.get('name',i.product_id),'enabled':i.enabled,'planned_qty':i.planned_qty,
             'good_qty':quantities.get(i.order_line_id,(0,0))[0],'ng_qty':quantities.get(i.order_line_id,(0,0))[1],
             'completed_qty':i.completed_qty,'remaining_qty':i.planned_qty-i.completed_qty} for i in items],
-        'lots':material['lots'],'previous_end':material['previous_end'],'time_basis':'recorded_intervals_including_rest'}
+        'lots':[{**lot,'material':descriptions.get(lot['receipt_id'])} for lot in material['lots']],
+        'previous_end':material['previous_end'],'time_basis':'recorded_intervals_including_rest'}
 
 
 def history(db,machine_id,run_id,start_day,end_day,page,size):

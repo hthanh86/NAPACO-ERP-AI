@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import json
 from uuid import uuid4
 from cryptography.fernet import InvalidToken
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from app.auth.security import require
 from app.integrations.google.oauth import cipher
 from app.modules.qc.signing import identity
@@ -286,8 +286,18 @@ def sign(db,user,request,identifier,data):
     db.flush();return record(db,obj)
 
 
-def linked_logs(db,obj):
+def forming_evidence_link(qc_id,journal_id):
+    return or_(FormingLog.id==journal_id,
+        FormingLog.shift_snapshot[SAMPLE]['qc_id'].as_string()==qc_id,
+        func.json_contains(FormingLog.shift_snapshot['forming_entry_v1']['qc_evidence_ids'],func.json_quote(qc_id))==1)
+
+
+def linked_logs(db,obj,lock=False):
     journal_id=sample(obj).get('journal_id')
+    query=select(FormingLog.id).where(FormingLog.production_order_id==obj.production_order_id,
+        forming_evidence_link(obj.id,journal_id)).limit(1)
+    linked=db.scalar(query.with_for_update() if lock else query)
+    if linked:return linked
     if journal_id and db.scalar(select(FormingLog.id).where(FormingLog.id==journal_id,FormingLog.setup_id==obj.object_id).limit(1)):return journal_id
     return (db.scalar(select(FormingLog.id).where(FormingLog.setup_id==obj.object_id,
         FormingLog.shift_snapshot[SAMPLE]['qc_id'].as_string()==obj.id).limit(1)) or

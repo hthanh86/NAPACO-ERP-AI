@@ -5,6 +5,11 @@ from app.modules.production.run_schemas import ShiftInput
 from app.modules.production.planning_schemas import Key,Input
 
 
+class QCReference(Input):
+    qc_id:Key
+    version:int=Field(ge=1,strict=True)
+
+
 class FormingInput(ShiftInput):
     machine_id:Key
     assignment_id:Key
@@ -14,6 +19,7 @@ class FormingInput(ShiftInput):
     note:str=Field(default='',max_length=2000)
     episode_action:Literal['continue','close']='continue'
     edit_reason:str=Field(default='',max_length=2000)
+    qc_evidence:list[QCReference]=Field(default_factory=list,max_length=3)
 
 
 class EvidenceInput(Input):

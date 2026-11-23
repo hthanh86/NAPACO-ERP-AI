@@ -31,7 +31,11 @@ def configure_http(app):
                 response.headers['X-QC-Trace'] = trace_id()
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'same-origin'
-        response.headers['X-Frame-Options'] = 'DENY'
+        # Diary evidence opens this authenticated QC page inside a same-origin iframe.
+        embedded_qc = request.url.path == '/production/samples' and request.query_params.get('embed') == '1'
+        response.headers['X-Frame-Options'] = 'SAMEORIGIN' if embedded_qc else 'DENY'
+        if embedded_qc:
+            response.headers['Content-Security-Policy'] = "frame-ancestors 'self'"
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Server-Timing'] = f'app;dur={(time.perf_counter()-start)*1000:.1f}'
         return response

@@ -83,8 +83,13 @@ def listing(q:str=Query('',max_length=200),setup_id:str=Query('',max_length=100)
     if journal_id:query=query.where(QC.form_data[service.SAMPLE]['journal_id'].as_string()==journal_id)
     if q:query=query.where(or_(QC.id.contains(q,autoescape=True),Run.official_code.contains(q,autoescape=True)))
     total=db.scalar(select(func.count()).select_from(query.subquery()))
-    rows=db.execute(query.order_by(QC.checked_at.desc(),QC.id.desc()).offset((page-1)*size).limit(size)).mappings()
-    return {'items':[dict(r) for r in rows],'page':page,'size':size,'total':total}
+    # Materialize only IDs/dates after JSON filtering, before sorting/pagination.
+    matched=query.with_only_columns(QC.id,QC.checked_at).limit(18446744073709551615).subquery()
+    identifiers=list(db.scalars(select(matched.c.id).order_by(matched.c.checked_at.desc(),matched.c.id.desc())
+        .offset((page-1)*size).limit(size)))
+    rows={r['id']:dict(r) for r in db.execute(query.where(QC.id.in_(identifiers))).mappings()} if identifiers else {}
+    return {'items':[rows[identifier] for identifier in identifiers if identifier in rows],
+        'page':page,'size':size,'total':total}
 
 
 @router.post(PREFIX,status_code=201)

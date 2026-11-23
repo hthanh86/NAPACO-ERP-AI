@@ -232,6 +232,8 @@ def suggest(data):
     labels = {'ma qc':'qc_id','qc id':'qc_id','ngay san xuat':'production_date','ngay nhan':'receipt_date',
         'nha cung cap':'supplier_name','don dat':'po_id','nguoi dat':'po_staff_name','ma nvl':'material_id',
         'loai nhua':'resin','ngay kiem tra':'checked_at','so luong kiem tra':'quantity','nguoi kiem tra':'staff_name',
+        'so luong mau kiem':'quantity','so luong mau kiem tra':'quantity','so mau kiem':'quantity',
+        'so mau kiem tra':'quantity','co mau':'quantity',
         'ma phieu qc':'qc_id','kho rong dat':'width','do day dat':'thickness',
         'ghi chu bo sung':'qc_note','ghi chu':'qc_note','ket luan cua bo phan iqc':'conclusion',
         'so lo san xuat':'manual_lot','ma san pham':'product_ids','ten san pham':'product_names','ca lam viec may':'machine_id',
@@ -301,7 +303,7 @@ def suggest(data):
             if raw and not unit:
                 warnings.append(address(row,actual_col) + ' có nội dung mẫu; kết quả QC mới vẫn để trống.')
     else:
-        warnings.append('Chưa nhận diện được bảng tiêu chí. Kiểm tra tiêu đề cột STT, tiêu chí, kết quả trên Google Sheets rồi tải lại; ERP không có thao tác thêm trường thủ công.')
+        warnings.append('Chưa nhận diện được bảng tiêu chí. Kiểm tra tiêu đề cột STT, tiêu chí, kết quả trên Google Sheets rồi tải lại hoặc dùng Thêm trường mapping để chọn ô và cấu hình thủ công.')
     signatures=[]
     for cell,value in values.items():
         role={'ky thuat':'technical','to truong san xuat':'production_lead','quan ly chat luong':'qc','qc':'qc'}.get(normalize(str(value.get('formattedValue',''))))

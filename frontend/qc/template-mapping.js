@@ -2,7 +2,7 @@
   const $=id=>document.getElementById(id), admin=window.QCTemplateAdmin;
   const el=(tag,text)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;return node;};
   let fields=[], snapshot=null, sourceHash=null, sources={}, pick=null, epoch=0, dirty=false,signatureLocked=false,loading=false,signatures=[];
-  const frozen=()=>!!admin.selected()?.approved_at;
+  const frozen=()=>!!admin.selected()?.is_used;
   function signatureMark(){
     const start=$('signatureCell').value.trim().toUpperCase(),end=$('signatureEndCell').value.trim().toUpperCase()||start;
     const area=snapshot&&window.QCSheetPreview.range(snapshot,start,end);
@@ -66,7 +66,7 @@
         };return node;
       }
       function td(...nodes){const cell=el('td');cell.append(...nodes);tr.append(cell);}
-      const name=input('name'),identifier=input('id');name.readOnly=identifier.readOnly=true;td(name,identifier);
+      const name=input('name'),identifier=input('id');name.readOnly=!field.id.startsWith('manual_');identifier.readOnly=true;td(name,identifier);
       const kind=select('kind',[['ERP','Tự điền MySQL'],['STANDARD','Tiêu chuẩn cố định'],['INPUT','Kết quả QC nhập'],['INFO','Thông tin người nhập']]);
       const source=select('source',[['','Chọn nguồn'],...Object.entries(sources)]);source.hidden=field.kind!=='ERP';td(kind,source);
       for(const key of ['cell','standard_cell','assessment_cell','note_cell','method_cell']){
@@ -78,15 +78,17 @@
       if(field.kind==='INPUT')td(el('span','Kết quả bắt buộc; NG cần ghi chú/xử lý'),el('small','Không áp dụng: không cần kết quả. Tiêu chuẩn và phương pháp tùy chọn.'));
       else if(field.kind==='INFO'){const required=el('label','Bắt buộc thông tin');required.prepend(input('required','checkbox'));td(required);}
       else td(el('span',field.kind==='STANDARD'?'Nội dung tham khảo; cho phép để trống trên phiếu':'Tự điền từ dữ liệu ERP'));
+      if(field.id.startsWith('manual_')){const remove=el('button','Bỏ trường bổ sung');remove.type='button';remove.disabled=frozen();remove.onclick=()=>{fields.splice(index,1);pick=null;dirty=true;renderFields();mark();};tr.lastElementChild.append(remove);}
       return tr;
     }));
     renderSignatures();
     const row=admin.selected();
-    $('mappingStatus').textContent=row?.approved_at?'Đã phê duyệt '+row.approved_at+' · '+row.approved_by+' · '+row.status+' · Bất biến; thay đổi cần phiên bản mới.':'Kiểm tra mapping rồi Lưu để phê duyệt và kích hoạt ngay. Thay đổi trường/tiêu chí tại Google Sheets rồi tải lại.';
+    $('mappingStatus').textContent=row?.is_used?'Đã có phiếu QC sử dụng · Chỉ xem; thay đổi cần phiên bản mới.':row?.approved_at?'Đã phê duyệt · Chưa có phiếu sử dụng; được sửa và lưu ngay trên version này. Thay đổi ở Google Sheets thì tải lại mapping và xác nhận.':'Kiểm tra mapping rồi Lưu để phê duyệt và kích hoạt ngay. Thay đổi trường/tiêu chí tại Google Sheets rồi tải lại.';
     $('suggestMapping').disabled=frozen()||loading;$('saveMapping').disabled=frozen()||loading||!fields.length;
-    $('activateTemplate').disabled=!frozen()||row?.status==='ACTIVE';
+    $('addMappingField').disabled=frozen()||loading||!snapshot||fields.length>=200;
+    $('activateTemplate').disabled=!row?.approved_at||row?.status==='ACTIVE';
     $('signatureCell').disabled=$('signatureEndCell').disabled=signatureLocked;
-    $('approveSignatureLocation').disabled=!frozen()||signatureLocked;
+    $('approveSignatureLocation').disabled=!!row?.is_used||!row?.approved_at||signatureLocked;
   }
   const signatureLabels={technical:'Kỹ thuật',production_lead:'Tổ trưởng sản xuất',qc:'QC / Quản lý chất lượng'};
   function syncPrimary(){const primary=signatures.find(s=>s.enabled&&s.role==='qc')||signatures.find(s=>s.enabled);if(primary){$('signatureCell').value=primary.cell||'';$('signatureEndCell').value=primary.end_cell||'';}}
@@ -127,11 +129,21 @@
   $('suggestMapping').onclick=()=>admin.work(async()=>{
     const data=await refreshAfter({path:'suggest'});
     // Suggestions do not modify the registered template until explicitly saved.
-    snapshot=data.snapshot;sourceHash=data.source_hash;sources=data.sources;fields=data.fields.map(clean);dirty=true;
+    const manual=fields.filter(field=>field.id.startsWith('manual_'));
+    const occupied=new Set(manual.map(field=>field.cell).filter(Boolean));
+    snapshot=data.snapshot;sourceHash=data.source_hash;sources=data.sources;fields=[...data.fields.filter(field=>!occupied.has(field.cell)).map(clean),...manual];pick=null;dirty=true;
     signatures=(data.signatures||[]).map(entry=>({...entry,enabled:true}));signatureLocked=false;$('signatureCell').value=$('signatureEndCell').value='';
     syncPrimary();renderFields();renderPreview();$('mappingWarnings').textContent=data.warnings.join(' ');
     admin.message('Đã tải '+fields.length+' trường từ Google Sheets. Kiểm tra rồi Lưu để phê duyệt và kích hoạt.');
   });
+  $('addMappingField').onclick=()=>{
+    if(admin.busy()||loading||frozen()||!snapshot)return;
+    if(fields.length>=200){admin.message('Tối đa 200 trường mapping.');return;}
+    fields.push(clean({id:'manual_'+crypto.randomUUID().replaceAll('-',''),name:'Trường bổ sung '+(fields.filter(field=>field.id.startsWith('manual_')).length+1),kind:'INFO',cell:'',data_type:'text',required:false}));
+    pick={index:fields.length-1,key:'cell'};dirty=true;renderFields();mark();
+    const row=$('mappingFields').lastElementChild;row.scrollIntoView({block:'center'});row.querySelector('input').focus();
+    $('mappingPick').textContent='Nhập tên trường, chọn loại/nguồn rồi nhấn ô dữ liệu trên preview để ánh xạ. Trường thông tin không dùng đánh giá Đạt/NG; chọn Kết quả QC nhập nếu là tiêu chí kiểm tra.';
+  };
   $('saveMapping').onclick=()=>{
     const body={fields:structuredClone(fields),source_hash:sourceHash,signatures:signatures.filter(s=>s.enabled).map(({role,cell,end_cell})=>({role,cell,end_cell:end_cell||null})),
       signature_cell:$('signatureCell').value.trim().toUpperCase()||null,signature_end_cell:$('signatureEndCell').value.trim().toUpperCase()||null};

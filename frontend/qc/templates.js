@@ -52,8 +52,9 @@
     $('editor').scrollIntoView({behavior:'smooth'});
   }
   function syncLock() {
-    for(const node of form.querySelectorAll('input,select'))node.disabled=busy||!!selected?.approved_at;
-    $('save').disabled=busy||!!selected?.approved_at;
+    for(const node of form.querySelectorAll('input,select'))node.disabled=busy||!!selected?.is_used;
+    form.elements.version.disabled=busy||!!selected;
+    $('save').disabled=busy||!!selected?.is_used;
   }
   async function load(targetPage, keyword = query) {
     const data = await api('/api/qc/templates?' + new URLSearchParams({q:keyword,page:targetPage}));
@@ -100,12 +101,14 @@
     // Capture before work() disables controls (disabled fields are absent from FormData).
     const values = Object.fromEntries(new FormData(form));
     values.product_id ||= null; values.object_type ||= null; values.version = Number(values.version);
+    if(selected){values.version=selected.version;if(selected.approved_at)values.status='DRAFT';}
     values.expected_updated_at = selected?.updated_at || null;
     const identifier = selected?.id;
     work(async () => {
       const row = await api('/api/qc/templates' + (identifier ? '/' + encodeURIComponent(identifier) : ''),
         {method:identifier?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)});
       selected = row; $('editorTitle').textContent = 'Sửa template ' + row.form_code; $('save').textContent = 'Lưu thay đổi';
+      form.elements.status.value=row.status;
       await load(1, ''); $('query').value = '';
       window.dispatchEvent(new Event('qc-template-selected'));
       message('Đã đăng ký ' + row.form_code + ' ở trạng thái ' + row.status + '. Mapping mới sẽ tự đọc từ Google Sheets. Kiểm tra đề xuất rồi Lưu để phê duyệt và kích hoạt.');
