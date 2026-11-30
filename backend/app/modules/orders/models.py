@@ -1,6 +1,7 @@
 from datetime import datetime
-from sqlalchemy import String, Text, Numeric, Integer, Date, ForeignKey, JSON
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import String, Text, Numeric, Integer, Date, ForeignKey, JSON, select, func
+from sqlalchemy.orm import Mapped, mapped_column, column_property
+from app.modules.products.models import Product
 from app.core.database import Base
 
 
@@ -31,7 +32,6 @@ class OrderLine(Base):
     delivery_date: Mapped[datetime | None] = mapped_column(Date)
     staff_id: Mapped[str | None] = mapped_column(ForeignKey('users.id'))
     status: Mapped[str] = mapped_column(String(100), default='Chờ sản xuất', index=True)
-    unit: Mapped[str] = mapped_column(String(100), default='Cái')
     zone: Mapped[str] = mapped_column(String(100), default='CHO_SAN_XUAT')
     priority: Mapped[int] = mapped_column(Integer, default=0)
     film_line_id: Mapped[str] = mapped_column(String(100), default='')
@@ -44,3 +44,8 @@ class RequestKey(Base):
     user_id: Mapped[str] = mapped_column(String(100))
     payload_hash: Mapped[str] = mapped_column(String(64))
     order_id: Mapped[str] = mapped_column(String(100))
+
+
+# The unit is owned by products.unit; order lines expose it read-only (no second copy to drift).
+OrderLine.unit = column_property(
+    select(func.coalesce(Product.unit, '')).where(Product.id == OrderLine.product_id).correlate_except(Product).scalar_subquery())

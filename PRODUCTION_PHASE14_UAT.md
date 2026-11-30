@@ -1,67 +1,158 @@
-# Kiểm tra một luồng: lập kế hoạch → chạy máy → ghi nhật ký
+# Hướng dẫn test quy trình sản xuất từ dữ liệu trống
 
-Cập nhật 15/11/2026. Tạm dừng mở rộng và kiểm thử thêm theo yêu cầu. Chương trình local: http://localhost:8000.
+Cập nhật 29/11/2026. Địa chỉ: http://127.0.0.1:8000/?view=index (mở bằng `Mo ung dung.command`, đăng nhập bằng tài khoản trong `.local-admin.txt`).
 
-## Dữ liệu đang có để kiểm tra
+> Hướng dẫn này viết theo màn hình và code hiện tại, **chưa được chạy thử trên giao diện sau khi dọn dữ liệu**. Nếu một nút hoặc tên trường khác với mô tả, ghi lại bước đó để chỉnh tài liệu. Các bước đánh dấu **[MỚI]** là hành vi vừa sửa ngày 29/11, cần kiểm tra kỹ.
 
-| Nội dung | Giá trị |
+## 0. Trạng thái dữ liệu sau khi dọn
+
+Sao lưu trước khi xóa: `backups/napaco-20261129-115605.sql.gz`. Khôi phục khi cần bằng `scripts/manage.py` (xem `Huong dan chay va chuyen doi local.md`).
+
+| Còn giữ | Đã xóa |
 |---|---|
-| Đơn A | PO `THUC-HANH-A-1511`, CTĐH `CT_261115_01`, đặt 200 cái |
-| Đơn B | PO `THUC-HANH-B-1511`, CTĐH `CT_261115_02`, đặt 100 cái |
-| LSX dùng chung | `LSX_261115_001` |
-| Kế hoạch đầu tiên v1 | A 200 + B 100 chạy ghép trên `DH-01`, dự kiến 08:00 ngày 15/11 |
-| Nhật ký thứ nhất | Ngày 15/11, `DH-01`, A tốt 100 + B tốt 100; 40 bìa chung; mẫu `QC_261115_10` |
-| Kế hoạch cập nhật v3 | B đã đủ nên bỏ khỏi thành phần còn chạy; A tiếp trên `DH-02` ngày 16/11, giữ cùng LSX |
-| Nhật ký thứ hai | Ngày mô phỏng 16/11, `DH-02`, A tốt 100; 20 bìa; mẫu mới `QC_261115_12` |
-| Tổng đã ghi | A 200/200; B 100/100; cùng LSX có hai nhật ký và hai máy lịch sử |
+| Khách hàng (184), sản phẩm (2141) | Đơn hàng, chi tiết đơn (CTĐH) |
+| Người dùng, phân quyền, cấu hình hệ thống, Google | Đơn đặt màng, phiếu nhận, phiếu cấp/trả, sổ tồn |
+| Máy (DH-01, DH-02, DH-03, BC-01, BC-02) | LSX, kế hoạch, bản chốt đầu ngày, phân công, đợt/mẫu |
+| Định mức sản xuất (9 bản) | Nhật ký định hình/cắt/ép biên, phiếu QC |
+| Danh mục màng (13), nhà cung cấp (5), template QC (5) | Audit, khóa yêu cầu, bộ đếm mã (PO_NVL, DN, N_NVL, CT, DH, LSX, QC… bắt đầu lại; bộ đếm KH, DM giữ) |
+| Dữ liệu gốc trong bảng nhập cũ (khách hàng, sản phẩm, máy, nhân viên) | Dòng nghiệp vụ trong bảng nhập cũ |
 
-**A/B đã ghi đủ sản lượng, vì vậy hiện không còn trong danh sách công việc được ghi mới. Không nhập lại các số dưới đây vào dữ liệu này.** Bảng thao tác là trình tự vận hành đã dùng; bảng kiểm tra cuối tài liệu là cách xem dữ liệu đã lưu ngay bây giờ.
+Lưu ý:
+- Định mức `THUCHANH-AB-PP-1511` và hai người ký giả `TH_AB_ISSUER`, `TH_AB_RECEIVER` là dữ liệu thực hành cũ còn lại. Test thật nên dùng định mức `DM_261116_0x`; người ký giả chỉ dùng khi chưa có hai tài khoản Google thật.
+- Máy: DH-01 sẵn sàng, DH-02 đang chạy, DH-03 bảo trì. Test nên dùng DH-01 (và DH-02 nếu cần máy thứ hai). Nếu DH-02 không chọn được vì đang ở trạng thái máy khác, báo lại để xử lý, không tự sửa dữ liệu máy.
+- Mã mới sinh từ số 001 theo ngày test. Không nhập tay mã chính thức.
 
-Đây là dữ liệu thực hành. Chữ ký cấp/nhận và kỹ thuật/QC được mô phỏng bằng hai người giả có nhãn `[GIẢ LOCAL A/B]`, không phải xác thực Google thật. Template QC và thư mục lưu là fixture local dùng chung cơ chế QC; chưa kiểm chứng chọn file/thư mục hoặc xuất phiếu Drive thật. Nhật ký ngày 16/11 được nhập qua UI của tiến trình local có đồng hồ nghiệp vụ mô phỏng +1 ngày; tiến trình đó đã dừng. App chính cổng 8000 giữ đồng hồ thật. Số lượng, tiêu hao và khoảng chạy là số giả phục vụ thao tác, không phải thực tế sản xuất hoặc định mức đã xác minh.
+## 1. Chuẩn bị
 
-## Trình tự vận hành một LSX
+1. Khởi động: mở Docker Desktop → `Mo ung dung.command`.
+2. Nhấn Cmd + Shift + R để tải lại trang sau mỗi lần backend được build lại.
+3. Cần ít nhất **hai người dùng khác nhau** để ký cấp và ký nhận (một người cấp, một người nhận đăng nhập Google của mình). Nếu chưa cấu hình Google, dùng hai người ký giả và ghi chú đây là kiểm thử.
+4. Chọn sẵn 2 sản phẩm có định mức trong danh sách định mức (gợi ý: `DM_261116_02` PP 0.6×580×660 và `DM_261116_01` PET 0.4×520×600). Ghi mã sản phẩm đã chọn vào bảng ghi chép ở cuối tài liệu.
 
-| Bước | Vào màn hình | Thực hiện lần lượt | Kết quả cần thấy |
+## 2. Đơn hàng
+
+Vào **Đơn Hàng → Tạo đơn hàng**.
+
+| Bước | Thực hiện | Kết quả cần thấy |
+|---|---|---|
+| 2.1 | Tạo **PO A** (số PO `TEST-A-…`): chọn một khách hàng, một sản phẩm đã chọn ở bước 1.4, số lượng 200, ngày giao 3–5 ngày tới. | Lưu thành công, sinh mã CTĐH `CT_YYMMDD_01`. |
+| 2.2 | Tạo **PO B** cùng sản phẩm, số lượng 100. | Mã CTĐH `CT_YYMMDD_02`. |
+| 2.3 | Tạo **PO C** sản phẩm thứ hai, số lượng 150. | Mã CTĐH `_03`. |
+| 2.4 | Vào danh sách **Định Hình**, lọc theo số PO `TEST-`. | Thấy 3 dòng, trạng thái chờ. Đối chiếu số lượng và ngày giao. |
+
+## 3. Đặt và nhận nguyên liệu (màng)
+
+| Bước | Màn hình | Thực hiện | Kết quả cần thấy |
 |---|---|---|---|
-| 1 | **Kế hoạch → Định Hình** | Chọn khoảng ngày giao bao gồm CTĐH cần làm → **Tải phạm vi** → chọn **Đã giữ nhựa** → **Tìm CTĐH**. Ví dụ A/B giao 16/11. | Hiện CTĐH A và B cùng lượng còn phải sản xuất và NVL đã giữ. Khoảng lọc danh sách chờ theo **ngày giao**. |
-| 2 | Cùng màn hình | Tích A và B → **Tạo lần chạy / Ghép CTĐH** → **Chọn định mức** → tìm `THUCHANH-AB-PP-1511` → chọn phiên bản 1. | Máy, bước kéo, giây/chu kỳ, kg/bìa và cavity được điền từ định mức. Đây là cấu hình giả cho ví dụ PP 0,6 × 580; không thay thông số master sản phẩm. |
-| 3 | Hộp lần chạy | Máy `DH-01`; mã nhóm `THUC-HANH-AB`; tích xác nhận chạy ghép. Sản lượng bố trí A=200, B=100. Nhập kg bố trí: lô A mới 10; B mới 2; lô tồn của B 5. Ghi lý do. Cho phép bắt đầu từ 15/11 08:00. Phần cắt chỉ ước tính trong ví dụ, nhập 2 giây/cái, chưa chọn máy cắt. | Một LSX chứa hai CTĐH; chưa phát hành và chưa được chạy. Sản lượng bố trí là tổng sẽ làm, không phải số thực tế đã làm. |
-| 4 | **Định Hình** | **Đưa vào bản nháp** → **Tính thử** → xem kết quả/cảnh báo → **Lưu kế hoạch** → xác nhận các cảnh báo rồi **Xác nhận**. | Kế hoạch được lưu; biểu đồ có phần dự kiến. **Đưa vào bản nháp chưa phải lưu database.** |
-| 5 | Cùng màn hình | Nếu cần giữ bản đầu để đối chiếu: **Chốt bản đầu ngày** → ghi chú → **Chốt và giữ nguyên**. | Bản đầu giữ nguyên khi cập nhật kế hoạch sau này. Trong dữ liệu đã tạo, bản này là v1 ngày 15/11. |
-| 6 | Bấm thanh LSX trên biểu đồ | **Phát lệnh** → **Xác nhận**. | Có mã chính thức `LSX_261115_001` và liên kết **Phiếu đã phát**. Lưu kế hoạch và phát lệnh là hai thao tác khác nhau. |
-| 7 | **Kế hoạch → Chuẩn bị nhựa** | Tìm CTĐH → **Phân bổ / cấp / trả** → ở phần giữ chọn **Lập phiếu cấp từ phần giữ** → nhập kg → **Tìm LSX** → chọn đúng mã → **Lưu**. Trên phiếu, người cấp ký; người nhận đăng nhập bằng tài khoản của mình rồi ký nhận. | Phiếu nháp chưa xuất kho. Ký cấp xuất kho một lần nhưng NVL còn chờ nhận; ký nhận mới được dùng sản xuất. Ví dụ đã có 3 phiếu A/B nhận tổng 17 kg bằng chữ ký mô phỏng. |
-| 8 | **Kế hoạch → Kiểm mẫu trước chạy** | Tìm đúng mã LSX → chọn LSX và phân công `DH-01` → nhập thời điểm hết đợt cùng lý do → **Mở đợt · Chạy mẫu mới**. Chọn template QC đã đăng ký → số mẫu/kết quả/kết luận/quyết định → thư mục lưu → lưu phiếu → kỹ thuật và QC ký. | Phiếu Đạt đủ hai xác nhận mới mở chạy. Trong ví dụ dùng mẫu giả `QC_261115_10`; việc lưu nháp/chữ ký và thư mục giả được chuẩn bị bằng fixture, không phải thao tác Drive thật. |
-| 9 | **Kế hoạch → Nhật ký định hình** | Chọn máy `DH-01` → **Ghi nhật ký LSX LSX_261115_001**. Kiểm tra phiếu mẫu căn cứ, máy, CTĐH, ngày/giờ và nguồn đã nhận. | Form điền sẵn thông tin có sẵn. Danh sách không bắt buộc chạy đúng giờ/thứ tự dự kiến. Nếu thiếu ký nhận NVL hoặc mẫu, chưa được lưu chạy hàng loạt. |
-| 10 | Form nhật ký | Ví dụ đợt đầu: **Bìa tốt thực tế=40**, bìa NG=0; chia **A tốt=100**, **B tốt=100**. Vì hai CTĐH cùng sản phẩm nên nhập rõ phần chia. Giữ chế độ **Kg còn cuối kỳ**: lô tồn `N_NVL_261110_01`=3,6; lô A `N_NVL_261115_01`=6; lô B `N_NVL_261115_02`=1. | Một khoảng thời gian máy chung cho 40 bìa; sản lượng riêng từng CTĐH. Tiêu hao tính lại là 1,4 + 4 + 1 = 6,4 kg từ số kiểm đếm nhập vào. Không lấy tốc độ kế hoạch để suy ra sản lượng thực tế. |
-| 11 | Cùng form | Sửa giờ bắt đầu/kết thúc nếu mốc điền sẵn khác thời gian thực tế. Nếu tạm nghỉ rồi tiếp tục cùng đợt, giữ **Tiếp tục / nghỉ trong cùng đợt**. Ví dụ đã chọn **Kết thúc đợt; chạy lại cần mẫu mới** vì dừng để chuyển sang đơn khác. Bấm **Lưu nhật ký**. | Lưu nhật ký, cập nhật lũy kế: A đã100 còn100, B đã100 còn0. Chỉ khi lưu mới ghi sản lượng và cân đối NVL. Đóng đợt không tự kết thúc LSX. |
-| 12 | **Định Hình → mở LSX cũ** | Khi A chạy tiếp khác máy: chọn `DH-02`, đặt bắt đầu 16/11 08:00. B đã đủ thì **Bỏ CTĐH** B khỏi thành phần còn chạy; giữ tổng bố trí A=200 vì A đã làm100 và còn100. Giữ các nguồn đã cấp và lý do cập nhật. **Đưa vào bản nháp → Tính thử → Lưu kế hoạch**, xác nhận đổi máy/số dư. Không chọn **Tách CTĐH / Lập phần tiếp theo**. | Vẫn `LSX_261115_001`; B trở thành thành phần cũ có lịch sử. Nhật ký 15/11 vẫn là `DH-01`; kế hoạch tiếp theo gán `DH-02`. |
-| 13 | **Kiểm mẫu trước chạy**, rồi **Nhật ký định hình** | Mở đợt mới cho cùng LSX trên `DH-02`, lập/ký mẫu mới. Chọn máy `DH-02`, mở LSX, nhập 20 bìa tốt → A tốt100; lô A cuối kỳ2,8; lô tồn3,6; lô B1 không đổi → kiểm tra giờ → **Lưu nhật ký**. | Nhật ký thứ hai cùng LSX, mẫu mới `QC_261115_12`; A đủ200/B đủ100. Trong lần kiểm tra này riêng ngày16/11 dùng đồng hồ giả, không phải cho phép app chính ghi tương lai. |
+| 3.1 | **Nguyên Liệu → Tạo Đơn** | Chọn nhà cung cấp, thêm quy cách phù hợp với định mức (độ dày × khổ), nhập số kg đủ cho A, B (khoảng 25 kg) và C (khoảng 15 kg). Gán CTĐH A, B, C vào các dòng quy cách. Lưu. | Sinh `PO_NVL_…` và `DN_…` (xem ở **Màng Đã Đặt**). |
+| 3.2 | **Nguyên Liệu → Nhận Màng** | **Chọn nhận** trên DN vừa tạo, nhập ngày nhận, số cuộn, kg, vị trí, OK → **Lưu Tạm** → **Lưu Tổng**. | Sinh lô `N_NVL_…`; đơn chuyển trạng thái nhận. |
+| 3.3 | **Tồn Kho** | Tìm lô vừa nhận. | Tồn bằng số kg nhận. |
+| 3.4 | Nếu có bước IQC/kiểm tra nhận | Đặt kết quả đạt (OK). | Lô OK mới được giữ cho CTĐH ở bước sau. |
 
-## Kiểm tra ngay dữ liệu đã lưu — không nhập thêm
+## 4. Giữ nhựa cho CTĐH
 
-| Bước | Vào màn hình | Thực hiện | Kết quả đã kiểm tra |
-|---|---|---|---|
-| 1 | [Kế hoạch → Định Hình](http://localhost:8000/production/schedule) | Từ ngày **10/11/2026**, đến ngày **16/11/2026**; ngày chốt cần xem **15/11/2026**; chế độ **So sánh · đầu ngày với thực tế** → **Tải chế độ đã chọn**. Khoảng từ10/11 cũng bao gồm đơn C có sẵn; chỉ theo dõi dòng LSX A/B. | `LSX_261115_001`: bên chốt dự kiến `DH-01` 15/11; bên thực tế có `DH-01, DH-02`, A200/B100. Có báo **Đổi máy**. Bản chốt được tạo trước phát hành, mã chính thức được dùng làm nhãn hiển thị mà không đổi bản chốt. |
-| 2 | Cùng màn hình | Đổi chế độ **So sánh · đầu ngày với cập nhật** → **Tải chế độ đã chọn**. | Đối chiếu lịch đầu trên `DH-01` với bản cập nhật v3 trên `DH-02` ngày16/11. Lượng bố trí là tổng kế hoạch; xem sản lượng đã làm ở chế độ thực tế/nhật ký. |
-| 3 | [Nhật ký định hình](http://localhost:8000/production/forming) | Chọn `DH-01`; phần **Nhật ký đã ghi**, từ15/11 đến16/11 → **Tra cứu** → mở dòng `LSX_261115_001`, mẫu `QC_261115_10`. | Nhật ký 15/11 16:06:01–16:06:43, máyDH-01; A100/B100; 40 bìa chung. Dòng C là LSX khác, không chọn nhầm. |
-| 4 | Cùng màn hình | Chọn `DH-02`; từ15/11 đến16/11 → **Tra cứu** → mở `LSX_261115_001`, mẫu `QC_261115_12`. | Nhật ký ngày mô phỏng16/11 16:14:07–16:14:25, máyDH-02; A100; 20bìa. Tổng LSX A200/B100, B vẫn được ghi là thành phần cũ trong dữ liệu lũy kế. |
-| 5 | [Kiểm mẫu trước chạy](http://localhost:8000/production/samples?qc_id=QC_261115_12) | Xem mẫu ngày2 rồi **Kiểm tra điều kiện chạy**. | Đợt đã đóng nên yêu cầu mẫu mới khi chạy lại. Không dùng mẫu này để mở chạy vô thời hạn. |
-| 6 | [Phiếu bàn giao](http://localhost:8000/production/handovers) | Tìm `LSX_261115_001` → mở từng phiếu → **Xem NVL theo LSX và lô**. | Ba phiếu A/B đã nhận bằng hai danh tính giả khác nhau; còn lô A2,8kg, lô B1kg, lô tồn3,6kg. Tổng dư7,4kg. |
+Vào **Kế hoạch → Chuẩn bị nhựa**.
 
-### Đọc đúng các trạng thái
+1. Tìm CTĐH A (`CT_…_01`) → **Phân bổ / cấp / trả** → giữ lô vừa nhận cho A với số kg cần (ví dụ 10).
+2. Làm tương tự cho B (ví dụ 5) và C (ví dụ 8).
+3. Kết quả: mỗi CTĐH có phần giữ; tồn khả dụng của lô giảm tương ứng. Giữ chưa phải cấp hay ký nhận.
 
-- A/B đã đủ **sản lượng định hình**, chưa có nghĩa đã cắt xong, giao hàng hoặc kết thúc LSX. Ví dụ chưa làm công đoạn cắt.
-- Màn hình Đơn hàng: cột **Đã Giao / Còn Lại** là lượng giao hàng, không phải lượng còn định hình. Không dùng hai cột này để kiểm tra sản lượng nhật ký.
-- LSX A/B vẫn còn NVL dư7,4kg nên chưa kết thúc. Không ghi tiêu hao giả để ép hết số dư. Luồng trả/đối soát sau khi đóng đợt, hết sản lượng chưa được hoàn thiện trong lần này; không nới điều kiện backend hoặc tự mở lại đợt.
-- Không nhập tốc độ/chạy thuần nếu chưa đo. Màn so sánh có thể ghi thiếu thời gian chạy thuần; không tự lấy thời gian kế hoạch thay thực tế. Các khoảng giờ ngắn trong ví dụ là số giả nhập để test thao tác.
-- Định mức thực hành PP không sửa mô tả PET0,4 đang có ở master sản phẩm. Khuôn và template thực hành đều có nhãn giả; không dùng chúng làm thông số sản xuất thật.
+## 5. Lập kế hoạch (Định Hình)
 
-## Dữ liệu cũ và kết quả kỹ thuật
+Vào **Kế hoạch → Định Hình**.
 
-Dữ liệu DEMO7/P14 trước đây đã được xóa theo phạm vi đã xác minh và có backup. Audit và bộ đếm mã được giữ nguyên; không reset mã để lấp số đã dùng. Các báo cáo P14 cũ chỉ là hồ sơ kiểm tra lịch sử, không đại diện dữ liệu hiện tại.
+| Bước | Thực hiện | Kết quả cần thấy |
+|---|---|---|
+| 5.1 | Chọn khoảng ngày giao bao gồm 3 CTĐH → **Tải phạm vi** → chọn lọc **Đã giữ nhựa** → **Tìm CTĐH**. | Hiện A, B, C. |
+| 5.2 | Tích A và B → **Tạo lần chạy / Ghép CTĐH** → **Chọn định mức** → chọn bản phù hợp sản phẩm. Máy `DH-01`. Chia sản lượng A=200, B=100. Nhập kg bố trí theo lô đã giữ. | Máy, bước kéo, giây/chu kỳ, kg/bìa điền sẵn từ định mức. |
+| 5.3 | Tích C → tạo lần chạy riêng, cũng máy `DH-01`. | LSX nháp thứ hai. |
+| 5.4 | **Đưa vào bản nháp** → xếp thứ tự **A+B trước, C sau** → **Tính thử** → **Lưu kế hoạch** → xác nhận các cảnh báo. | Biểu đồ có phần dự kiến. Đưa vào bản nháp chưa phải lưu database. |
+| 5.5 | **Chốt bản đầu ngày** → ghi chú → **Chốt và giữ nguyên**. | Bản đầu ngày được giữ để so sánh sau này. |
 
-- [Báo cáo dữ liệu mới được giữ lại](reports/production-walkthrough-ab-20261115.json).
-- [Báo cáo dọn dữ liệu cũ](reports/reset-gpt-demo-20261115.json).
-- [Backup trước dọn](backups/napaco-pre-reset-gpt-demo-20261115.sql.gz).
+## 6. Phát LSX
 
-Đã test UI: lập hai đơn, đặt/nhận12kg NVL mới, giữ nguồn mới+tồn, lưu/chốt/phát kế hoạch, lập phiếu bàn giao, mở đợt mẫu, nhập3nhật ký (2 của A/B và1 của C), cập nhật máy/thành phần cùng LSX, xem đối chiếu và lịch sử. Chữ ký và phần Drive của mẫu là fixture, đã nói rõ phía trên. Kiểm tra tập trung so sánh: **6 passed**; cú pháp JS đã sửa đạt; diff không lỗi whitespace. Build local thành công, backend/worker đã recreate; không deploy production. Dừng thực hiện thêm theo yêu cầu người dùng.
+1. Bấm thanh LSX trên biểu đồ → **Phát lệnh** → **Xác nhận**. Làm cho cả hai LSX.
+2. Kết quả: có mã chính thức `LSX_YYMMDD_001` (A+B) và `LSX_YYMMDD_002` (C). Lưu kế hoạch và phát lệnh là hai thao tác khác nhau.
+
+## 7. Cấp và ký nhận nguyên liệu
+
+Vào **Kế hoạch → Chuẩn bị nhựa** → **Phân bổ / cấp / trả** → **Lập phiếu cấp từ phần giữ**.
+
+1. Nhập kg → **Tìm LSX** → chọn đúng mã LSX → **Lưu**. Làm cho cả hai LSX.
+2. Mở phiếu (**Phiếu bàn giao**): người cấp ký; **người nhận đăng nhập tài khoản của mình** rồi ký nhận.
+3. Kết quả: phiếu nháp chưa xuất kho; ký cấp xuất kho một lần; ký nhận mới cho phép dùng NVL. Ký nhận lại không trừ tồn thêm.
+
+## 8. Mở đợt và kiểm mẫu trước chạy
+
+Vào **Kế hoạch → Kiểm mẫu trước chạy**.
+
+1. Tìm đúng mã LSX → chọn LSX và phân công `DH-01` → nhập thời điểm hết đợt và lý do → **Mở đợt · Chạy mẫu mới**.
+2. Chọn template QC → nhập số mẫu, kết quả, kết luận → lưu phiếu → kỹ thuật và QC ký.
+3. Kết quả: phiếu Đạt có đủ hai xác nhận mới cho chạy hàng loạt.
+
+## 9. Nhật ký định hình, hàng đợi của máy **[MỚI]**
+
+Vào **Kế hoạch → Nhật ký định hình** → chọn máy `DH-01`.
+
+| Bước | Thực hiện | Kết quả cần thấy |
+|---|---|---|
+| 9.1 | Quan sát danh sách LSX của máy. | Thấy `LSX_…_001` và `LSX_…_002` theo thứ tự lịch. `001` có nhãn **Theo kế hoạch: tiếp theo**, `002` có nhãn **Chạy trước kế hoạch nếu chọn**. Tối đa 5 LSX, còn lại sau nút **Xem thêm**. |
+| 9.2 | Mở `LSX_…_001` → **Ghi nhật ký**. Kiểm tra phiếu mẫu căn cứ, máy, CTĐH, giờ, nguồn đã nhận. | Form điền sẵn. Tốc độ, kéo màng, khối lượng bìa **bắt buộc** nhập (điền sẵn từ ca trước hoặc kế hoạch, sửa nếu khác thực tế). |
+| 9.3 | Nhập bìa tốt/NG, chia sản lượng A và B (cùng sản phẩm phải chia rõ), nhập kg còn cuối kỳ theo lô. Chọn **Sau nhật ký này = Tiếp tục / nghỉ trong cùng đợt** → **Lưu nhật ký**. | Lưu thành công. LSX vẫn còn trong danh sách máy. |
+| 9.4 | Ghi nhật ký thứ hai cho `001`. Lần này chọn **Kết thúc đợt chạy (rời khỏi máy)** → **Lưu nhật ký**. | Thông báo "LSX rời khỏi máy; chỉ hiện lại khi được sắp lịch chạy tiếp". Tải lại: `LSX_…_001` **biến mất** khỏi danh sách `DH-01`, `LSX_…_002` vẫn còn. |
+| 9.5 | Chọn **Nhật ký đã ghi** → tra cứu `DH-01`. | Hai nhật ký của `001` vẫn xem được. |
+
+Chỉ có hai lựa chọn sau nhật ký: **Tiếp tục** và **Kết thúc đợt chạy**. Không còn "Kết thúc LSX" trong màn này; kết thúc hẳn LSX làm ở **Lần chạy / nhật ký ca** (mục 13).
+
+## 10. Chạy LSX đứng sau trước kế hoạch **[MỚI một phần]**
+
+1. Làm mục này **trước bước 9.4** (khi `001` chưa kết thúc đợt). Chọn **LSX `002` (C)** dù `001` đứng đầu danh sách. Mở đợt/kiểm mẫu cho `002`, ghi nhật ký rồi **Kết thúc đợt chạy**.
+2. Kết quả cần thấy: ghi được bình thường dù không phải LSX đầu danh sách; `002` rời máy, `001` vẫn còn.
+3. **Chưa có** (đã thống nhất, chưa làm): cảnh báo "thực tế chạy C trước A, B" trên màn kế hoạch và nút cập nhật kế hoạch theo thực tế. Hiện chỉ so sánh thủ công ở mục 11.
+
+## 11. Đối chiếu kế hoạch ban đầu và thực tế
+
+Vào **Kế hoạch → Định Hình**.
+
+1. Chọn khoảng ngày chứa ngày test; ngày chốt là ngày đã **Chốt bản đầu ngày** (bước 5.5).
+2. Chế độ **So sánh · đầu ngày với thực tế** → **Tải chế độ đã chọn**.
+3. Kết quả: mỗi LSX có giờ/máy/sản lượng kế hoạch đầu ngày và thực tế từ nhật ký; LSX chạy lệch giờ hoặc thứ tự hiện độ lệch.
+4. Chế độ **So sánh · đầu ngày với cập nhật** dùng để xem khi kế hoạch đã được lưu lại.
+
+## 12. Hiện lại LSX đã rời máy **[MỚI]**
+
+1. **Kế hoạch → Định Hình**: mở lại `LSX_…_001` (nhu cầu còn sản lượng), sửa một thông tin (ví dụ giờ bắt đầu) → **Đưa vào bản nháp → Tính thử → Lưu kế hoạch**.
+2. Vào **Nhật ký định hình → DH-01**.
+3. Kết quả: `001` hiện lại ở máy chỉ sau khi lưu kế hoạch có tác động đến nó. Lưu kế hoạch chỉ chạm LSX khác thì `001` vẫn không hiện.
+4. Nếu `001` hiện lại và đợt trước đã đóng, cần mở đợt/kiểm mẫu mới trước khi ghi nhật ký.
+
+## 13. Kết thúc LSX và đối soát NVL
+
+1. Đảm bảo không còn NVL dư: trả hoặc chuyển phần còn lại (**Phiếu bàn giao**), nhập đủ tiêu hao ở nhật ký cuối.
+2. Vào **Lần chạy / nhật ký ca** → mở LSX → **Kết thúc**.
+3. Kết quả: kết thúc thành công khi không còn phiếu nháp/chờ nhận, trả chờ kho, giao dịch chưa chốt hoặc số dư theo lô khác 0. Nếu còn thì có thông báo lý do và LSX chưa kết thúc.
+
+## 14. Cắt và ép biên (nếu thử)
+
+1. **Lệnh → nhật ký hút nguồn → Cắt / Ép biên**: chọn nguồn từ nhật ký định hình đã chốt, máy `BC-01`.
+2. Kết quả: lượng nguồn còn lại giảm khi ghi cắt; không cho cắt quá lượng tốt còn lại.
+
+## 15. Những điều chưa làm hoặc cần lưu ý
+
+- **Đường sửa nhật ký cho văn phòng**: chưa có. Sau khi LSX rời máy, nhật ký cuối chưa sửa được trên màn nhập; cần màn riêng có quyền (đã thống nhất, chưa làm).
+- **Cảnh báo lệch thứ tự và nút cập nhật kế hoạch theo thực tế**: chưa làm.
+- Chữ ký cấp/nhận bằng người ký giả không phải xác thực Google thật. Template QC và thư mục lưu có thể là dữ liệu local; chưa kiểm chứng chọn file/thư mục hoặc xuất phiếu Drive thật nếu chưa cấu hình Google.
+- Không nhập tốc độ/chạy thuần nếu chưa đo thật khi test; ngoại lệ: tốc độ, kéo màng, khối lượng bìa trong nhật ký hiện là bắt buộc.
+- Cột **Đã Giao / Còn Lại** của màn Đơn hàng là lượng giao hàng, không phải lượng đã định hình.
+
+## 16. Bảng ghi chép khi test
+
+| Mục | Giá trị thực tế |
+|---|---|
+| Số PO A / B / C | |
+| Mã CTĐH A / B / C | |
+| `PO_NVL`, `DN`, lô `N_NVL` | |
+| LSX 001 / 002 | |
+| Mã phiếu cấp/bàn giao | |
+| Mã phiếu mẫu QC | |
+| Lỗi gặp phải (bước, nội dung, ảnh chụp) | |

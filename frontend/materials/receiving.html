@@ -30,7 +30,7 @@
     #message:empty { display: none; }
     [hidden] { display: none !important; }
   </style>
-</head>
+<script src="/static/shared/number-round.js"></script></head>
 <body class="erp-shell">
   <?!= renderOrderMenu_(appUrl, 'film-receive') ?>
   <main>
@@ -84,7 +84,7 @@
   const $ = id => document.getElementById(id);
   const form = $('form');
   const field = name => form.elements.namedItem(name);
-  const format = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 8 });
+  const format = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
   const drafts = new Map();
   let data, selected, token, busy, customProductionDate;
 

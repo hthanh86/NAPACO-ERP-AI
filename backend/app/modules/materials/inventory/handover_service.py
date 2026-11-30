@@ -22,6 +22,8 @@ from app.modules.materials.inventory.handover_sources import received
 from app.modules.production.models import ProductionOrder as Run
 from app.modules.production.run_models import ProductionOrderItem as Item,RunMaterial
 from app.modules.production.release_service import require_released,now
+from app.modules.production.models import FormingLog
+from app.modules.production.planning_service import ZONE
 from app.modules.production.planning_models import ProductionStandard
 from app.modules.orders.models import OrderLine
 
@@ -97,6 +99,21 @@ def create_issue(db,user,allocation_id,data):
     db.flush();return record(row)
 
 
+def create_run_issues(db,user,run_id):
+    """Quick draft: one issue draft per allocation for its remaining planned kg; same rules as create_issue."""
+    run=db.scalar(select(Run).where(Run.id==run_id).with_for_update())
+    if not run:material.fail('Không tìm thấy LSX.',404)
+    require_released(run)
+    created=[]
+    for binding in db.scalars(select(RunMaterial).where(RunMaterial.run_id==run_id).order_by(RunMaterial.allocation_id)).all():
+        remaining=binding.planned_kg-binding.issued_kg-reserved(db,binding.allocation_id,run_id)
+        if remaining<=0:continue
+        a=material.allocation_lock(db,binding.allocation_id)
+        created.append(create_issue(db,user,a.id,SimpleNamespace(version=a.version,production_order_id=run_id,kg=remaining,note='Lập nhanh từ lần chạy')))
+    if not created:material.fail('Không còn phần nhựa đã bố trí cần lập phiếu cấp.',409)
+    return {'items':created}
+
+
 def create_transfer(db,user,source_id,data):
     require(db,user,'NVL_RECEIVE');require(db,user,'NVL_STOCK_VIEW')
     source,link,a=material.linked_issue(db,source_id)
@@ -119,7 +136,17 @@ def content(row,role,signature):
         'issuer_proof':row.issue_signature if role=='receipt' else None,'signature':signature}))
 
 
+def check_edit(db,user,row):
+    require(db,user,'PRODUCTION_EDIT')
+    if row.state not in {'awaiting_receipt','received'}:material.fail('Chỉ sửa phiếu đã ký cấp (chờ bàn giao hoặc đã nhận).',409)
+    from app.modules.production.run_models import ShiftMaterial
+    used=db.scalar(select(FormingLog.id).join(ShiftMaterial,ShiftMaterial.log_id==FormingLog.id).where(
+        FormingLog.production_order_id==row.run_id,ShiftMaterial.receipt_id==row.snapshot['receipt_id']).limit(1))
+    if used:material.fail('Lô này đã có nhật ký định hình dùng nguồn NVL; không sửa phiếu, chỉ xem.',409)
+
+
 def check_role(db,user,row,role):
+    if role=='edit':return check_edit(db,user,row)
     require(db,user,'PRODUCTION_EDIT')
     expected='draft' if role=='issue' else 'awaiting_receipt'
     if row.state!=expected:material.fail('Phiếu không ở trạng thái được ký cho bước này.',409)
@@ -152,8 +179,21 @@ def verify_signature(db,user,request,row,data):
         'signed_at':datetime.now(timezone.utc).isoformat()}
 
 
+def effective_time(row,data):
+    stamp=now()
+    if not data.at:return stamp
+    at=data.at.astimezone(ZONE).replace(tzinfo=None) if data.at.tzinfo else data.at
+    at=at.replace(microsecond=0)
+    if at>stamp:material.fail('Giờ '+('cấp' if data.role=='issue' else 'nhận')+' không được ở tương lai.',422)
+    if data.role=='receipt' and row.issued_at and at<row.issued_at:
+        material.fail('Giờ nhận không được sớm hơn giờ cấp ('+row.issued_at.strftime('%d/%m/%Y %H:%M:%S')+').',422)
+    return at
+
+
 def sign(db,user,request,identifier,data):
+    if data.role=='edit':material.fail('Dùng chức năng sửa phiếu để ký sửa.',422)
     row=lock(db,identifier,data.version);check_role(db,user,row,data.role)
+    at=effective_time(row,data)
     proof=verify_signature(db,user,request,row,data)
     if data.role=='issue':
         row.issue_signature=encoded(proof)
@@ -167,17 +207,52 @@ def sign(db,user,request,identifier,data):
             values['measured_remaining_kg']=Decimal(values['measured_remaining_kg'])
             result=material.transfer(db,user,row.source_issue_id,SimpleNamespace(**values,production_order_id=row.run_id,kg=row.quantity),handover=row)
         row.movement_id=result['movement_id'];row.allocation_id=result['allocation']['id']
-        row.issued_by=user.id;row.issued_at=now();row.state='awaiting_receipt'
+        db.get(FilmMovement,result['movement_id']).moved_at=at.strftime('%Y-%m-%d %H:%M:%S')
+        row.issued_by=user.id;row.issued_at=at;row.state='awaiting_receipt'
     else:
         movement=db.scalar(select(FilmMovement).where(FilmMovement.id==row.movement_id).with_for_update())
         if not movement or movement.receiver_id.strip() or movement.issuer_id!=row.issued_by or movement.quantity!=row.quantity or movement.receipt_id!=row.snapshot['receipt_id'] or movement.production_order_id!=row.run_id:
             material.fail('Phiếu cấp không khớp hồ sơ đã ký hoặc đã có người nhận; cần tải lại.',409)
         movement.receiver_id=user.id
-        row.receipt_signature=encoded(proof);row.received_by=user.id;row.received_at=now();row.state='received'
+        row.receipt_signature=encoded(proof);row.received_by=user.id;row.received_at=at;row.state='received'
         run=db.get(Run,row.run_id);run.version+=1
     row.version+=1
     material.audit(db,user,'MATERIAL_HANDOVER_'+data.role.upper(),row.id,{'run_id':row.run_id,
         'movement_id':row.movement_id,'version':row.version,'content_hash':proof['content_hash'],'nonce':proof['nonce']})
+    db.flush();return record(row)
+
+
+def local_naive(value):
+    value=value.astimezone(ZONE).replace(tzinfo=None) if value.tzinfo else value
+    return value.replace(microsecond=0)
+
+
+def edit(db,user,request,identifier,data):
+    row=lock(db,identifier,data.version);check_edit(db,user,row)
+    proof=verify_signature(db,user,request,row,data)
+    stamp=now()
+    issued=local_naive(data.issued_at) if data.issued_at else row.issued_at
+    received=row.received_at
+    if data.received_at:
+        if row.state!='received':material.fail('Phiếu chưa nhận, chưa có giờ nhận để sửa.',422)
+        received=local_naive(data.received_at)
+    if issued>stamp or (received and received>stamp):material.fail('Giờ cấp/nhận không được ở tương lai.',422)
+    if received and received<issued:material.fail('Giờ nhận không được sớm hơn giờ cấp.',422)
+    note=row.snapshot.get('note','') if data.note is None else data.note.strip()
+    before={'issued_at':row.issued_at,'received_at':row.received_at,'note':row.snapshot.get('note','')}
+    snapshot=dict(row.snapshot);snapshot['note']=note
+    if data.mode=='revision':
+        snapshot['revisions']=[*snapshot.get('revisions',[]),{'revision':len(snapshot.get('revisions',[]))+1,'edited_at':stamp.isoformat(),
+            'edited_by':user.id,'before':encoded(before),'signer':proof['name'],'content_hash':proof['content_hash']}]
+    row.snapshot=encoded(snapshot)
+    if issued!=row.issued_at:
+        movement=db.scalar(select(FilmMovement).where(FilmMovement.id==row.movement_id).with_for_update())
+        if movement:movement.moved_at=issued.strftime('%Y-%m-%d %H:%M:%S')
+    row.issued_at=issued;row.received_at=received
+    run=db.get(Run,row.run_id);run.version+=1
+    row.version+=1
+    material.audit(db,user,'MATERIAL_HANDOVER_EDIT',row.id,{'mode':data.mode,'before':encoded(before),
+        'after':encoded({'issued_at':issued,'received_at':received,'note':note}),'content_hash':proof['content_hash'],'version':row.version})
     db.flush();return record(row)
 
 

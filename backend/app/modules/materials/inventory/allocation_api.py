@@ -78,7 +78,7 @@ def source_options(user=Depends(access),db=Depends(get_db)):
 
 
 @router.get(PREFIX+'/sources')
-def sources(order_line_id:str,standard_id:str='',q:str=Query('',max_length=200),
+def sources(order_line_id:str,standard_id:str='',match_standard:bool=False,q:str=Query('',max_length=200),
             resin:str=Query('',max_length=100),grade:str=Query('',max_length=500),color:str=Query('',max_length=500),
             thickness_min:float|None=Query(None,gt=0),thickness_max:float|None=Query(None,gt=0),
             width_min:float|None=Query(None,gt=0),width_max:float|None=Query(None,gt=0),
@@ -92,16 +92,18 @@ def sources(order_line_id:str,standard_id:str='',q:str=Query('',max_length=200),
     if standard_id:
         standard=db.get(Standard,standard_id);line=db.get(OrderLine,order_line_id)
         if not standard or not db.get(ProductionStandardItem,(standard_id,line.product_id)):service.fail('Định mức không phù hợp CTĐH.')
+    elif match_standard:service.fail('Cần chọn định mức để lọc nguồn theo vật liệu.')
     for lo,hi,label in [(thickness_min,thickness_max,'độ dày'),(width_min,width_max,'khổ màng')]:
         if lo is not None and hi is not None and lo>hi:service.fail('Khoảng '+label+' phải tăng dần.')
     product_names=select(func.group_concat(func.distinct(Product.name))).select_from(OrderLine).join(
         Product,Product.id==OrderLine.product_id).where(OrderLine.film_line_id==FilmReceipt.line_id).correlate(FilmReceipt).scalar_subquery()
-    query=select(FilmReceipt.id,FilmReceipt.line_id,FilmReceipt.receipt_date,FilmReceipt.status,
+    query=select(FilmReceipt.id,FilmReceipt.line_id,FilmReceipt.receipt_date,FilmReceipt.status,FilmReceipt.note.label('receipt_note'),
         FilmReceipt.quantity.label('received_kg'),service.stock_expression().label('stock_kg'),
         service.held_expression().label('held_kg'),(service.stock_expression()-service.held_expression()).label('available_kg'),
         product_names.label('product_names'),FilmLine.resin,FilmMaterial.grade,FilmMaterial.color,
         FilmMaterial.thickness,FilmMaterial.width,FilmMaterial.esd).join(FilmLine,FilmLine.id==FilmReceipt.line_id).join(
-        FilmMaterial,FilmMaterial.id==FilmLine.material_id).where(FilmReceipt.status=='OK')
+        FilmMaterial,FilmMaterial.id==FilmLine.material_id)
+    if match_standard:query=query.where(FilmLine.material_id==standard.material_id)
     for column,value in [(FilmLine.resin,resin),(FilmMaterial.grade,grade),(FilmMaterial.color,color)]:
         if value:query=query.where(func.lower(func.trim(column))==value.strip().lower())
     for column,lo,hi in [(FilmMaterial.thickness,thickness_min,thickness_max),(FilmMaterial.width,width_min,width_max)]:
@@ -111,8 +113,11 @@ def sources(order_line_id:str,standard_id:str='',q:str=Query('',max_length=200),
         FilmLine.resin.contains(q,autoescape=True),FilmMaterial.grade.contains(q,autoescape=True),
         FilmMaterial.color.contains(q,autoescape=True),product_names.contains(q,autoescape=True)))
     total=db.scalar(select(func.count()).select_from(query.subquery()))
-    return {'items':[dict(r) for r in db.execute(query.order_by(FilmReceipt.receipt_date,FilmReceipt.id)
-        .offset((page-1)*size).limit(size)).mappings()],'total':total,'page':page,'size':size}
+    items=[dict(r) for r in db.execute(query.order_by(FilmReceipt.receipt_date,FilmReceipt.id)
+        .offset((page-1)*size).limit(size)).mappings()]
+    iqc=service.iqc_results(db,[i['id'] for i in items])
+    for item in items:item['iqc']=iqc.get(item['id'])
+    return {'items':items,'total':total,'page':page,'size':size}
 
 
 @router.get(PREFIX+'/allocations')

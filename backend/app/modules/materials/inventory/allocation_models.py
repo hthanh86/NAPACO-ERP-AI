@@ -11,7 +11,7 @@ class MaterialAllocation(Base):
     id = Column(String(36),primary_key=True)
     receipt_id = Column(ForeignKey('film_receipts.id'),nullable=False)
     order_line_id = Column(ForeignKey('order_lines.id'),nullable=False)
-    standard_id = Column(ForeignKey('production_standards.id'),nullable=False)
+    standard_id = Column(ForeignKey('production_standards.id'),nullable=True)
     held_kg = Column(Numeric(24,8),nullable=False)
     version = Column(Integer,nullable=False,default=1)
     note = Column(String(1000),nullable=False,default='')

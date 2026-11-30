@@ -52,20 +52,34 @@ def held_expression(exclude_ids=()):
     return query.correlate(FilmReceipt).scalar_subquery()
 
 
+def iqc_results(db,receipt_ids):
+    """Latest IQC result per receipt: 'OK', 'NG' (any other result) or missing = not inspected."""
+    from app.modules.qc.models import QualityCheck
+    result={}
+    ids=list(receipt_ids)
+    if not ids:return result
+    for object_id,value in db.execute(select(QualityCheck.object_id,QualityCheck.result).where(
+            QualityCheck.object_id.in_(ids)).order_by(QualityCheck.checked_at,QualityCheck.id)):
+        result[object_id]='OK' if str(value or '').strip().upper()=='OK' else 'NG'
+    return result
+
+
 def receipt_balances(db,receipt_ids,exclude_ids=()):
     if not receipt_ids:return {}
     statement = (select(FilmReceipt.id,FilmReceipt.status,FilmReceipt.quantity,
         FilmLine.material_id,stock_expression().label('stock_kg'),held_expression(exclude_ids).label('held_kg'))
         .outerjoin(FilmLine,FilmLine.id==FilmReceipt.line_id).where(FilmReceipt.id.in_(receipt_ids)))
     result={}
+    iqc=iqc_results(db,receipt_ids)
     for row in db.execute(statement).mappings():
         stock=Decimal(str(row['stock_kg']));held=decimal(row['held_kg'])
-        result[row['id']]={**dict(row),'stock_kg':stock,'held_kg':held,'available_kg':stock-held,
-                           'eligible':row['status']=='OK' and row['material_id'] is not None}
+        # Usable once received OK or IQC-OK (a receipt marked NG at receiving can be released by IQC).
+        result[row['id']]={**dict(row),'stock_kg':stock,'held_kg':held,'available_kg':stock-held,'iqc':iqc.get(row['id']),
+                           'eligible':(row['status']=='OK' or iqc.get(row['id'])=='OK') and row['material_id'] is not None}
     return result
 
 
-def ensure_available(db,required,*,own_allocation_ids=(),order_line_id=None,order_line_ids=(),lock=True):
+def ensure_available(db,required,*,own_allocation_ids=(),order_line_id=None,order_line_ids=(),lock=True,allow_unchecked=False):
     """Reusable by plan-save: lock and assert free kg, optionally credit own holds.
 
     Caller must authorize CTDH, validate recipe/material and keep this transaction
@@ -84,7 +98,7 @@ def ensure_available(db,required,*,own_allocation_ids=(),order_line_id=None,orde
     balances=receipt_balances(db,identifiers,own_allocation_ids)
     for identifier,kg in required.items():
         balance=balances.get(identifier)
-        if not balance or not balance['eligible']:fail(identifier+': nguồn nhập không đủ điều kiện sử dụng.')
+        if not balance or not (balance['eligible'] or (allow_unchecked and balance['material_id'] is not None)):fail(identifier+': nguồn nhập không đủ điều kiện sử dụng.')
         if decimal(kg)>balance['available_kg']:fail(identifier+': khả dụng không đủ sau khi trừ lượng đang giữ.',409)
     return balances
 
@@ -100,21 +114,29 @@ def allocation_record(a):
 
 def target(db,order_line_id,standard_id,receipt_id,*,new=True):
     line=db.scalar(select(OrderLine).where(OrderLine.id==order_line_id).with_for_update())
-    standard=db.get(Standard,standard_id)
-    if not line or not standard:fail('CTĐH hoặc định mức không tồn tại.')
-    item=db.get(StandardItem,(standard_id,line.product_id)) if line.product_id else None
-    if not item:fail('Định mức không có sản phẩm của CTĐH.')
-    from app.modules.production.forming_units import is_piece_unit
-    if not is_piece_unit(line.unit):
-        fail(f'{line.id}: định hình dùng Cái/Chiếc; CTĐH đang dùng "{line.unit}". Không tự quy đổi từ đơn vị bế.')
-    if new:
-        latest=db.scalar(select(func.max(Standard.revision)).where(Standard.code==standard.code))
-        if not standard.active:fail('Phiên bản định mức này đã ngừng sử dụng.')
-        if decimal(line.quantity)<=decimal(line.produced):fail('CTĐH không còn số lượng phải sản xuất.')
+    if not line:fail('CTĐH không tồn tại.')
+    standard=item=None
+    if standard_id:
+        standard=db.get(Standard,standard_id)
+        if not standard:fail('Định mức không tồn tại.')
+        item=db.get(StandardItem,(standard_id,line.product_id)) if line.product_id else None
+        if not item:fail('Định mức không có sản phẩm của CTĐH.')
+        if new and not standard.active:fail('Phiên bản định mức này đã ngừng sử dụng.')
     source=db.execute(select(FilmReceipt,FilmLine.material_id).outerjoin(FilmLine,FilmLine.id==FilmReceipt.line_id)
         .where(FilmReceipt.id==receipt_id)).first()
     if not source or not source.material_id or not db.get(FilmMaterial,source.material_id):fail('Nguồn nhập không có thông tin NVL hợp lệ.')
     return line,standard,item
+
+
+def reserve_warnings(line):
+    """Non-blocking checks: the user may still hold resin after confirming them."""
+    from app.modules.production.forming_units import is_piece_unit
+    warnings=[]
+    if not is_piece_unit(line.unit):
+        warnings.append(f'{line.id}: định hình dùng Cái/Chiếc; CTĐH đang dùng "{line.unit or "(trống)"}". Hệ thống không tự quy đổi từ đơn vị bế nên chưa ước tính được nhu cầu nhựa.')
+    if decimal(line.quantity)<=decimal(line.produced):
+        warnings.append(f'{line.id}: CTĐH không còn số lượng phải sản xuất.')
+    return warnings
 
 
 def reservation_standard(db,order_line_id,standard_id=None):
@@ -130,14 +152,17 @@ def reservation_standard(db,order_line_id,standard_id=None):
     if linked:return linked
     candidate=db.scalar(select(Standard.id).join(StandardItem,StandardItem.standard_id==Standard.id).where(
         StandardItem.product_id==line.product_id,Standard.active.is_(True)).order_by(Standard.code,Standard.revision.desc()).limit(1))
-    if not candidate:fail('CTĐH chưa có cấu hình sản xuất để liên kết phần giữ; lập kế hoạch cho sản phẩm trước.')
-    return candidate
+    return candidate  # None: hold now, bind to the LSX standard when issuing
 
 
 def reserve(db,user,data):
     standard_id=reservation_standard(db,data.order_line_id,data.standard_id)
-    target(db,data.order_line_id,standard_id,data.receipt_id)
-    ensure_available(db,{data.receipt_id:data.kg})
+    line,_,_=target(db,data.order_line_id,standard_id,data.receipt_id)
+    balance=ensure_available(db,{data.receipt_id:data.kg},allow_unchecked=True)[data.receipt_id]
+    warnings=reserve_warnings(line)
+    if balance['iqc']!='OK':warnings.append(f'{data.receipt_id}: nguồn nhập chưa IQC-OK.'+('' if balance['eligible'] else ' Chỉ giữ được; chưa thể lập kế hoạch hoặc cấp cho LSX cho tới khi đủ điều kiện.'))
+    if not standard_id:warnings.append(f'{line.id}: sản phẩm chưa có định mức; chưa ước tính được nhu cầu nhựa và chưa kiểm tra được độ phù hợp của nguồn.')
+    if warnings and not data.confirm_warnings:raise HTTPException(409,{'warnings':warnings})
     a=Allocation(id=str(uuid4()),receipt_id=data.receipt_id,order_line_id=data.order_line_id,
                  standard_id=standard_id,held_kg=data.kg,version=1,note=data.note,created_by=user.id)
     db.add(a);db.flush()
@@ -163,7 +188,7 @@ def edit(db,user,identifier,data):
         protect_hold(db,a,data.held_kg)
     if data.held_kg>a.held_kg:
         target(db,a.order_line_id,a.standard_id,a.receipt_id)
-        ensure_available(db,{a.receipt_id:data.held_kg-a.held_kg})
+        ensure_available(db,{a.receipt_id:data.held_kg-a.held_kg},allow_unchecked=True)
     a.held_kg=data.held_kg;a.version+=1;a.note=data.note
     audit(db,user,'MATERIAL_RESERVE_EDIT',a.id,{'before_kg':str(previous),'after_kg':str(a.held_kg),'reason':data.note})
     db.flush();return allocation_record(a)
@@ -396,7 +421,7 @@ def reconcile_legacy(db,touched):
     for identifier,b in balances.items():
         if b['stock_kg']<b['held_kg']:fail(identifier+': thay đổi làm tồn nhỏ hơn lượng đang giữ.',409)
     traced=select(Link.movement_id).where(Link.allocation_id==Allocation.id).exists()
-    affected=db.execute(select(Allocation,Standard.material_id,Audit.details).join(Standard,Standard.id==Allocation.standard_id)
+    affected=db.execute(select(Allocation,Standard.material_id,Audit.details).outerjoin(Standard,Standard.id==Allocation.standard_id)
         .outerjoin(Audit,(Audit.entity_id==Allocation.id)&(Audit.action=='MATERIAL_RESERVE'))
         .where(Allocation.receipt_id.in_(receipts),or_(Allocation.held_kg>0,traced))).all()
     # New reservations pin the actual source material. Old reservations were

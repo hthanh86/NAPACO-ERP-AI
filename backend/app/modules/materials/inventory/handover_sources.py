@@ -73,6 +73,7 @@ def source_contexts(db,run_ids,*,logs=None,materials=None,exclude_log=None,until
         for log in history:
             if log.shift_snapshot.get('handover_source_version')==1:
                 for s in by_log[log.id]:totals[s.receipt_id]['consumed_kg']+=s.consumed_kg
+        late=[]
         for m in moves_by_run[identifier]:
             if m.kind not in {'CẤP NVL','TRẢ NVL'}:continue
             h=docs.get(m.id) if m.kind=='CẤP NVL' else docs.get(roots.get(m.id))
@@ -90,7 +91,9 @@ def source_contexts(db,run_ids,*,logs=None,materials=None,exclude_log=None,until
                 else:totals[m.receipt_id]['legacy_issued_kg']+=m.quantity
             elif signed and (until is None or effective<=until):
                 totals[m.receipt_id]['confirmed_return_kg' if m.receiver_id.strip() else 'pending_return_kg']+=m.quantity
-            if until and effective>until:continue
+            if until and effective>until:
+                if signed and m.kind=='CẤP NVL' and m.id not in assigned:late.append({'receipt_id':m.receipt_id,'kg':str(m.quantity),'received_at':effective.strftime('%Y-%m-%d %H:%M:%S')})
+                continue
             if signed:
                 if m.id in assigned:continue
                 row=sources.setdefault(m.receipt_id,source(m.receipt_id))
@@ -100,6 +103,7 @@ def source_contexts(db,run_ids,*,logs=None,materials=None,exclude_log=None,until
             else:
                 if m.id in legacy_assigned:continue
                 row=legacy.setdefault(m.receipt_id,source(m.receipt_id))
+            if m.kind=='CẤP NVL' and signed:row['received_at']=max(row.get('received_at') or '',effective.strftime('%Y-%m-%d %H:%M:%S'))
             key='input_kg' if m.kind=='CẤP NVL' else 'output_kg'
             row[key]=str(Decimal(row[key])+m.quantity);row['movements'].append(m.id)
         lots=[]
@@ -114,5 +118,5 @@ def source_contexts(db,run_ids,*,logs=None,materials=None,exclude_log=None,until
         result[identifier]={'run_id':identifier,'previous_end':latest.shift_end if latest else None,
             'legacy_previous_end':legacy_latest.shift_end if legacy_latest else None,
             'sources':[s for s in sources.values() if Decimal(s['opening_kg'])>0 or s['movements']],
-            'legacy_sources':list(legacy.values()),'lots':lots}
+            'legacy_sources':list(legacy.values()),'lots':lots,'late_receipts':late}
     return result

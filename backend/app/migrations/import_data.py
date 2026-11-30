@@ -172,7 +172,7 @@ def migrate(apply=False):
                  source_product_id=pid, quantity=qty, price=price,
                  produced=number(x['QTY_RUN']), delivered=delivered, remaining_source=remaining,
                  note=text(x['NOTE']), delivery_date=day(x['DELIVERY_DATE']), staff_id=uid,
-                 status=text(x['STATUS']) or 'Chờ sản xuất', unit=text(x['UNIT']) or (product_map[pid].unit if pid in product_ids else ''),
+                 status=text(x['STATUS']) or 'Chờ sản xuất', 
                  zone=text(x['KANBAN_ZONE']) or 'CHO_SAN_XUAT', priority=int(number(x['PRIORITY_ORDER'])),
                  film_line_id=text(x['FILM_LINE_ID']), source=x['_source']))
     permission_rows = list(books['master'][names['PERMISSIONS']].values)

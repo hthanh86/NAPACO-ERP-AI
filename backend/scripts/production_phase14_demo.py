@@ -76,8 +76,8 @@ def main():
         issuer=User(id='P14_TECH',name='[GIẢ LOCAL] Kỹ thuật/người cấp',role='LOCAL_ADMIN',active=False,email='p14-tech@example.test',source={'simulation':True})
         receiver=User(id='P14_QC',name='[GIẢ LOCAL] QC/người nhận',role='LOCAL_ADMIN',active=False,email='p14-qc@example.test',source={'simulation':True})
         db.add_all([issuer,receiver,Customer(id=PREFIX,name='[GIẢ LOCAL] Kiểm tra giai đoạn 1–4')]);db.flush()
-        db.add_all([Product(id='P14_SP_A',customer_id=PREFIX,name='[GIẢ LOCAL] Sản phẩm A',unit='Cái'),
-            Product(id='P14_SP_B',customer_id=PREFIX,name='[GIẢ LOCAL] Sản phẩm B',unit='Cái'),
+        db.add_all([Product(id='P14_SP_A',customer_id=PREFIX,name='[GIẢ LOCAL] Sản phẩm A'),
+            Product(id='P14_SP_B',customer_id=PREFIX,name='[GIẢ LOCAL] Sản phẩm B'),
             FilmMaterial(id='P14_FILM',grade='PET',width=500,thickness=.5)]);db.flush()
         machine_ids=['P14_A_DH01','P14_A_DH02','P14_AB_DH','P14_QUEUE_DH','P14_PASS_DH','P14_SORT_DH','P14_STOP_DH','P14_RESTART_DH','P14_NVL_DH','P14_DRAFT_DH','P14_CAT']
         calendar={str(i):{'shifts':[{'start':0,'end':1440}],'breaks':[{'start':720,'end':780}]} for i in range(7)}
@@ -114,7 +114,7 @@ def main():
             entries=[('A',4),('A',4)] if kind=='AB' else [(kind,4 if kind=='A' else 2)]
             lines=[]
             for index,(product,cavity) in enumerate(entries):
-                line=OrderLine(id=key+'_CT_'+('AB'[index] if kind=='AB' else product),order_id=key,product_id='P14_SP_'+product,quantity=1000,produced=0,unit='Cái')
+                line=OrderLine(id=key+'_CT_'+('AB'[index] if kind=='AB' else product),order_id=key,product_id='P14_SP_'+product,quantity=1000,produced=0)
                 db.add(line);lines.append((line,cavity))
             db.add(FilmPO(id=key,status='Đang đặt'));db.flush()
             db.add(FilmLine(id=key,po_id=key,material_id='P14_FILM',resin='PET',quantity=100,status='Nhận một phần'));db.flush()

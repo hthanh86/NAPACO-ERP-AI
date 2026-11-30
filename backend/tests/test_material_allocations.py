@@ -30,8 +30,8 @@ def prepared(planning):
     with Session(planning.engine) as db:
         db.add(LegacyState(id=1,revision=1,properties={},metadata_entries={},cell_notes={}))
         db.add(Order(id='O1',customer_id='C1',po_number='PO1'));db.flush()
-        db.add_all([OrderLine(id='CT1',order_id='O1',product_id='P1',quantity=100,produced=40,delivered=95,unit='Cái',film_line_id='DN1'),
-            OrderLine(id='CT2',order_id='O1',product_id='P2',quantity=100,produced=0,unit='Cái')])
+        db.add_all([OrderLine(id='CT1',order_id='O1',product_id='P1',quantity=100,produced=40,delivered=95,film_line_id='DN1'),
+            OrderLine(id='CT2',order_id='O1',product_id='P2',quantity=100,produced=0)])
         db.add(FilmPO(id='POFILM1',status='Đang đặt'))
         db.add(FilmLine(id='DN1',po_id='POFILM1',material_id='F1',resin='PET',quantity=150,status='Nhận một phần'))
         db.add_all([FilmReceipt(id='R1',line_id='DN1',quantity=100,status='OK'),FilmReceipt(id='R_NG',line_id='DN1',quantity=5,status='NG')])

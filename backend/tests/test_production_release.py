@@ -30,15 +30,15 @@ def context():
     user=User(id=key,name='Phase 1 rollback test',role='LOCAL_ADMIN',active=True,source={})
     customer=Customer(id=key,name='Phase 1 rollback customer')
     db.add_all([user,customer]);db.flush()
-    product=Product(id=key,customer_id=key,name='Phase 1 product',unit='Cái')
+    product=Product(id=key,customer_id=key,name='Phase 1 product')
     material=FilmMaterial(id=key,grade='PET',width=500,thickness=.5)
     machines=[Machine(id=key+suffix,name=suffix,kind=kind,status='ready',calendar={},notes='')
         for suffix,kind in [('DH1','semi_automatic'),('DH2','semi_automatic'),('CAT','cutting'),('EB','edge')]]
     db.add_all([product,material,*machines]);db.flush()
     order=Order(id=key,customer_id=key,po_number=key)
     db.add(order);db.flush()
-    line=OrderLine(id=key,order_id=key,product_id=key,quantity=1000,produced=0,unit='Cái')
-    other_line=OrderLine(id=key+'B',order_id=key,product_id=key,quantity=1000,produced=0,unit='Cái')
+    line=OrderLine(id=key,order_id=key,product_id=key,quantity=1000,produced=0)
+    other_line=OrderLine(id=key+'B',order_id=key,product_id=key,quantity=1000,produced=0)
     params={'seconds_per_cycle':4,'pull_mm':500,'sheet_weight_kg':.175,'setup_minutes':0,'waste_percent':0,'density':1.4}
     snapshot={'machine':{'id':machines[0].id,'kind':'semi_automatic'},
         'material':{'id':key,'width':500,'thickness':.5},'mold':{'id':key,'Dai_Khuon':400}}

@@ -15,6 +15,15 @@ from app.modules.materials.receiving.models import FilmReceipt
 from app.modules.materials.models import FilmMaterial
 
 
+def grade_label(value):
+    text=str(value or '').strip()
+    try:
+        number=Decimal(text)
+    except Exception:
+        return text
+    return f"{(number*100).normalize():f}%" if text.startswith('0.') and 0<number<1 else text
+
+
 def current_or_future_planned_lines(db):
     """Use the whole latest saved plan, regardless of the current UI filters."""
     from app.modules.production.schedule_models import SchedulePlan
@@ -89,6 +98,11 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
     by_line=defaultdict(list)
     for a in allocations:by_line[a.order_line_id].append(a)
     receipt_balances=materials.receipt_balances(db,{a.receipt_id for a in allocations})
+    receipt_specs={r['id']:'/'.join(str(v) for v in [r['resin'],grade_label(r['grade']),r['color'],
+        f"{r['thickness'].normalize():f}*{r['width'].normalize():f}" if r['thickness'] and r['width'] else None,r['esd']] if v)
+        for r in db.execute(select(FilmReceipt.id,FilmLine.resin,FilmMaterial.grade,FilmMaterial.color,FilmMaterial.thickness,
+            FilmMaterial.width,FilmMaterial.esd).join(FilmLine,FilmLine.id==FilmReceipt.line_id).join(
+            FilmMaterial,FilmMaterial.id==FilmLine.material_id).where(FilmReceipt.id.in_({a.receipt_id for a in allocations}))).mappings()} if allocations else {}
     latest=select(Standard.code,func.max(Standard.revision).label('revision')).group_by(Standard.code).subquery()
     options=db.execute(select(Standard,Item).join(Item,Item.standard_id==Standard.id).join(latest,
         (latest.c.code==Standard.code)&(latest.c.revision==Standard.revision))
@@ -107,7 +121,7 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
                 func.group_concat(func.distinct(stock.c.resin)).label('resins')).group_by(stock.c.material_id)).mappings().all()
             free_by_material={r['material_id']:r['free_kg'] for r in totals}
             resins={r['material_id']:r['resins'] for r in totals}
-            material_labels={m.id:' · '.join(str(v) for v in [resins.get(m.id),m.grade,m.color,
+            material_labels={m.id:' · '.join(str(v) for v in [resins.get(m.id),grade_label(m.grade),m.color,
                 f'{m.thickness.normalize():f} × {m.width.normalize():f} mm' if m.thickness and m.width else None] if v)
                 for m in db.scalars(select(FilmMaterial).where(FilmMaterial.id.in_(material_ids)))}
     # Include explicitly selected historical version for existing reservation inspection.
@@ -166,10 +180,9 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
             row['material_description']=material_labels.get(selected[0].material_id) if selected else None
             row['free_stock_kg']=str(free_by_material.get(selected[0].material_id,0)) if selected else None
         all_holds=sum((a.held_kg for a in by_line[row['id']]),materials.ZERO)
-        usable=sum((a.held_kg for a in by_line[row['id']] if receipt_balances.get(a.receipt_id,{}).get('eligible') and
-            (not demand or receipt_balances[a.receipt_id]['material_id']==demand['material_id'])),materials.ZERO)
+        usable=sum((a.held_kg for a in by_line[row['id']] if receipt_balances.get(a.receipt_id,{}).get('eligible')),materials.ZERO)
         row['held_kg']=str(all_holds);row['usable_held_kg']=str(usable)
-        row['allocations']=[materials.allocation_record(a) for a in by_line[row['id']]]
+        row['allocations']=[{**materials.allocation_record(a),'spec':receipt_specs.get(a.receipt_id,'')} for a in by_line[row['id']]]
         issued_kg=materials.ZERO;at_machine=materials.ZERO;unknown=False;has_issue=False
         untracked=materials.ZERO
         row['issues']=[]
@@ -179,10 +192,6 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
             if not link or not b:
                 unknown=True;untracked+=materials.decimal(movement.quantity)
             elif b['at_machine_kg'] is None:unknown=True
-            elif demand:
-                a=next((a for a in by_line[row['id']] if a.id==link.allocation_id),None)
-                if a and receipt_balances.get(a.receipt_id,{}).get('material_id')==demand['material_id']:
-                    at_machine+=b['at_machine_kg']
             else:at_machine+=b['at_machine_kg']
             row['issues'].append({'id':movement.id,'receipt_id':movement.receipt_id,'production_order_id':movement.production_order_id,
                 'official_code':codes.get(movement.production_order_id),

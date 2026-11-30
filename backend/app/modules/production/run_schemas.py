@@ -2,10 +2,11 @@ from datetime import datetime
 from uuid import uuid4
 from decimal import Decimal
 from typing import Annotated,Literal
-from pydantic import Field,model_validator
+from pydantic import BeforeValidator,Field,model_validator
+from app.modules.materials.inventory.allocation_schemas import round_2
 from app.modules.production.planning_schemas import Input,Key,Positive,DayRule
 from app.modules.production.history_schemas import HistorySelection
-Kg=Annotated[Decimal,Field(ge=0,max_digits=24,decimal_places=8,allow_inf_nan=False)]
+Kg=Annotated[Decimal,BeforeValidator(round_2),Field(ge=0,max_digits=24,decimal_places=8,allow_inf_nan=False)]
 Qty=Annotated[int,Field(ge=0,le=1000000000,strict=True)]
 
 
@@ -17,7 +18,7 @@ class RunItemInput(Input):
 
 class RunMaterialInput(Input):
     allocation_id:Key
-    kg:Annotated[Decimal,Field(gt=0,max_digits=24,decimal_places=8,allow_inf_nan=False)]
+    kg:Annotated[Decimal,BeforeValidator(round_2),Field(gt=0,max_digits=24,decimal_places=8,allow_inf_nan=False)]
 
 
 class PlanningMaterialInput(Input):

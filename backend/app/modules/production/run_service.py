@@ -181,7 +181,6 @@ def save_run(db,user,data,identifier=None,*,preview=False,exclude_run_ids=(),end
         fail('Không bỏ nguồn đã cấp khỏi LSX; giữ tổng đã cấp khi giải phóng phần còn lại.',409)
     if requested:
         balances=material.ensure_available(db,requested,own_allocation_ids=pending_allocations,order_line_ids=ids,lock=not preview)
-        if any(b['material_id']!=standard.material_id for b in balances.values()):fail('Nguồn nhựa không khớp định mức.')
     snapshot={'standard_id':standard.id,'standard_code':standard.code,'standard_revision':standard.revision,
         'standard_snapshot':standard.snapshot,'planning_material':data.planning_material.model_dump() if data.planning_material else None,'parameters':params,'machine_id':machine.id,
         'machine_kind':machine.kind,'note':data.note,'group_confirmed':data.group_confirmed,
@@ -364,7 +363,7 @@ def save_shift(db,user,identifier,data,edit_id=None,*,require_sample=True):
         closing=entry.closing_kg if entry.closing_kg is not None else available-consumed
         if consumed<0 or closing<0 or available-consumed!=closing:fail(receipt+': phương trình cân đối không khớp.')
         balances.append((receipt,row,consumed,closing))
-    if cycles>0 and (not balances or sum(b[2] for b in balances)<=0):fail('Có sản lượng cần ghi nhận tiêu hao theo nguồn.')
+    if cycles>0 and (not balances or sum(b[2] for b in balances)<=0):fail(f'Đã ghi {cycles} bìa nhưng tiêu hao NVL bằng 0. Nhập kg tiêu hao (hoặc kg cuối kỳ nhỏ hơn lượng có thể sử dụng) cho ít nhất một nguồn nhựa.')
     log=previous or FormingLog(id=data.id,production_order_id=identifier,source={},version=1)
     if previous:
         db.execute(delete(ShiftItem).where(ShiftItem.log_id==edit_id));db.execute(delete(ShiftMaterial).where(ShiftMaterial.log_id==edit_id));log.version+=1

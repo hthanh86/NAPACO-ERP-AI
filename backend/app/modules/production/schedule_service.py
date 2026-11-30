@@ -74,8 +74,9 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
     if edits&past:material.fail('Kế hoạch này đã có nhật ký thực tế; không sửa phần đã thực hiện.',409)
     for policy in data.jobs:
         if policy.run_id in edits and policy.ready_at and policy.ready_at<planning_now:
-            if policy.run_id in old_jobs and policy.run_id not in actual_ids:policy.ready_at=None
-            else:material.fail('Không được chọn thời gian bắt đầu trong quá khứ.',422)
+            unchanged=policy.model_dump(mode='json')['ready_at']==(previous_policies.get(policy.run_id) or {}).get('ready_at')
+            if unchanged and policy.run_id in old_jobs and policy.run_id not in actual_ids:policy.ready_at=None
+            else:material.fail('Kế hoạch không đặt giờ bắt đầu trong quá khứ. Nếu máy đã chạy sớm hơn, hãy ghi nhật ký thực tế đúng giờ.',422)
 
     if data.base_version!=version:material.fail('Kế hoạch đã thay đổi; tính thử lại với phiên bản mới.',409)
     from app.modules.production import schedule_daily
@@ -351,8 +352,6 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
             a=all_allocations.get(b['allocation_id'])
             if not a:material.fail('Phân bổ đã mất: '+b['allocation_id'],409)
             unissued=max(Decimal(0),D(b['planned_kg'])-D(b['issued_kg']));required[a.receipt_id]+=unissued;held+=unissued;own.append(a.id)
-        for receipt in required:
-            if balances[receipt]['material_id']!=r['snapshot']['standard_snapshot']['material']['id']:material.fail('Nguồn nhựa khác vật liệu định mức.')
         position={'sources':list(positions[identifier].values()),'previous_end':last_end.get(identifier)}
         source_kg=[D(s['opening_kg'])+D(s['input_kg'])-D(s['output_kg']) for s in position['sources']]
         if any(kg<0 for kg in source_kg):material.fail(identifier+': số dư một nguồn tại máy âm, cần đối soát.')

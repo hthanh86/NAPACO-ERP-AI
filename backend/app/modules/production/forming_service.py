@@ -69,6 +69,9 @@ def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=Non
                     if error.status_code not in {404,409,422}:raise
     setup=samples.setup_lock(db,setup_id) if setup_id else None
     if setup and (setup.production_order_id!=run_id or setup.machine_id!=machine_id or setup.stage!='Định hình'):fail('Đợt chạy không thuộc LSX/máy đã chọn.',409)
+    if not edit_id and not setup:
+        other=release.forming_machine_busy(db,machine_id,run_id)
+        if other:fail('Máy định hình đang chạy LSX khác ('+str(other)+'), chưa được chạy mẫu/ghi nhật ký cho LSX này.',409)
     cutoff=runs.local(until) if until else release.now()
     if cutoff>release.now():fail('Giờ kết thúc đang ở tương lai.')
     if since and runs.local(since)>=cutoff:fail('Giờ kết thúc cần sau giờ bắt đầu.')
@@ -154,6 +157,11 @@ def save(db,user,run_id,data,edit_id=None):
         attached=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('qc_evidence_ids',[])
         if (set(attached)|implicit)!=identifiers:fail('Không đổi liên kết bằng chứng QC của nhật ký đã lưu.',409)
     old_calendar=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('calendar') if previous else None
+    # Bắt buộc nhập thông số máy thực tế; nhật ký cũ đã lưu thiếu ô nào thì vẫn được sửa khi để trống ô đó.
+    absent=[label for label,value,old in [('tốc độ',data.seconds_per_cycle,getattr(previous,'speed',None)),
+        ('kéo màng',data.pull_mm,getattr(previous,'film_pull',None)),('khối lượng bìa',data.sheet_weight_kg,getattr(previous,'sheet_weight',None))]
+        if value is None and (previous is None or old is not None)]
+    if absent:fail('Bắt buộc nhập: '+', '.join(absent)+'.')
     if edit_id:
         if not data.edit_reason.strip():fail('Sửa nhật ký cần lý do rõ ràng.')
         if not previous or previous.production_order_id!=run_id or not ((previous.shift_snapshot or {}).get(samples.SAMPLE) or (previous.shift_snapshot or {}).get('forming_entry_v1')):
@@ -195,7 +203,11 @@ def save(db,user,run_id,data,edit_id=None):
     audit(db,user,'FORMING_ENTRY_EDIT' if edit_id else 'FORMING_ENTRY_CREATE',log.id,
         {'run_id':run_id,'machine_id':current.id,'qc_id':data.sample_qc_id,'qc_evidence_ids':sorted(identifiers),
          'episode_action':data.episode_action,'edit_reason':data.edit_reason})
-    db.flush();return {**runs.shift_detail(db,log.id),'official_code':run.official_code,'run_version':run.version}
+    if data.episode_action=='close' and not edit_id:
+        # Rời máy: gỡ phân công hiện hành (cùng giao dịch). LSX chỉ hiện lại ở máy khi được sắp lịch chạy tiếp.
+        assigned.ended_at=release.now()
+    db.flush()
+    return {**runs.shift_detail(db,log.id),'official_code':run.official_code,'run_version':run.version}
 
 
 def evidence_query():

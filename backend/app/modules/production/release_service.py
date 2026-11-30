@@ -46,8 +46,21 @@ def assignment(db,run_id,stage,line_id=None):
 def check_interval(db,run,stage,machine_id,start,end,line_id=None):
     require_released(run)
     row=assignment(db,run.id,stage,line_id)
-    if not row or row.machine_id!=machine_id or start<row.started_at:
-        fail('Khoảng nhật ký không thuộc phân công hiện hành; chốt đúng máy và sau thời điểm phân công.',409)
+    if not row:
+        fail('Khoảng nhật ký không thuộc phân công hiện hành: LSX chưa có phân công đang hiệu lực cho công đoạn này.',409)
+    if row.machine_id!=machine_id:
+        fail(f'Khoảng nhật ký không thuộc phân công hiện hành: LSX đang phân công cho máy {row.machine_id}. Chọn đúng máy.',409)
+    if stage=='forming':
+        overlapping=and_(FormingLog.shift_start<end,FormingLog.shift_end>start)
+        busy=db.execute(select(FormingLog.production_order_id,Run.group_id).join(Run,Run.id==FormingLog.production_order_id)
+            .where(overlapping,machine_expression()==machine_id,FormingLog.production_order_id!=run.id).limit(50)).all()
+        if any(not (run.group_id and group==run.group_id) for _,group in busy):
+            fail('Khoảng nhật ký trùng thời gian máy này đang chạy CTĐH khác (chỉ chạy ghép cùng nhóm mới được trùng).',409)
+        line_ids=list(db.scalars(select(Item.order_line_id).where(Item.run_id==run.id)))
+        elsewhere=db.scalar(select(FormingLog.id).join(ShiftItem,ShiftItem.log_id==FormingLog.id).where(overlapping,
+            ShiftItem.order_line_id.in_(line_ids),machine_expression()!=machine_id).limit(1)) if line_ids else None
+        if elsewhere:
+            fail('Khoảng nhật ký trùng thời gian CTĐH này đã chạy ở máy khác.',409)
     if end>now():fail('Không ghi nhật ký tương lai.')
     return row
 
@@ -200,8 +213,16 @@ def machine_queue(db,machine_id,stage,page,size):
         query=query.where(source>used)
         remaining=source-used
     total=db.scalar(select(func.count()).select_from(query.subquery()))
-    rows=db.execute(query.add_columns(remaining.label('remaining')).order_by(Run.official_code,Item.order_line_id).offset((page-1)*size).limit(size)).all()
-    return {'items':[{'run_id':r.id,'official_code':r.official_code,'run_version':r.version,'status':r.status,
+    ordered=query.add_columns(remaining.label('remaining')).order_by(Run.official_code,Item.order_line_id)
+    rank={}
+    if stage=='forming':
+        # Máy chỉ có vài LSX: sắp theo thứ tự lịch hiện hành rồi mới cắt trang. LSX không còn trong lịch xếp cuối.
+        plan=db.scalar(select(SchedulePlan).order_by(SchedulePlan.version.desc()).limit(1))
+        rank={run_id:n for n,run_id in enumerate((plan.request.get('order') if plan else None) or [],1)}
+        rows=sorted(db.execute(ordered).all(),key=lambda row:rank.get(row[0].id,10**6))[(page-1)*size:page*size]
+    else:rows=db.execute(ordered.offset((page-1)*size).limit(size)).all()
+    first=min(rank.get(row[0].id,10**6) for row in rows) if rows else None
+    return {'items':[{'plan_rank':rank.get(r.id),'is_next':stage=='forming' and rank.get(r.id,10**6)==first,'run_id':r.id,'official_code':r.official_code,'run_version':r.version,'status':r.status,
         'order_line_id':i.order_line_id,'product_id':i.product_id,'planned_qty':i.planned_qty,'completed_qty':i.completed_qty,
         'remaining_qty':remaining,'assignment_id':a.id,
         'machine_id':a.machine_id,'stage':a.stage} for r,i,a,remaining in rows],'total':total,'page':page,'size':size}

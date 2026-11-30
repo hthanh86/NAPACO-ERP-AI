@@ -1,7 +1,7 @@
 (() => {
   const $=id=>document.getElementById(id),root='/api/production/';
   const node=(tag,text)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;return n;};
-  const number=value=>Number(value||0).toLocaleString('vi-VN',{maximumFractionDigits:8});
+  const number=value=>Number(value||0).toLocaleString('vi-VN',{maximumFractionDigits:2});
   const now=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Ho_Chi_Minh',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date()).replace(' ','T');
   const local=value=>value?String(value).slice(0,19):'';
   const zoned=value=>value+'+07:00';
@@ -47,15 +47,32 @@
     if(options.some(m=>m.id===previous))$('machine').value=previous;
     $('machineHint').textContent=options.length?'Chọn máy để tải các CTĐH đang được phân công.':'Không có máy định hình phù hợp.';
   }
+  let workLimit=5,workTab='running',workGroups=[];
+  function renderWork(){
+    const running=workGroups.filter(([,items])=>items[0].status==='Đang chạy'),planned=workGroups.filter(([,items])=>items[0].status!=='Đang chạy'),groups=workTab==='running'?running:planned;
+    $('tabRunning').textContent=`Đang chạy (${running.length})`;$('tabPlan').textContent=`Kế hoạch (${planned.length})`;
+    $('tabRunning').classList.toggle('secondary',workTab!=='running');$('tabPlan').classList.toggle('secondary',workTab==='running');
+    $('tabRunning').setAttribute('aria-selected',String(workTab==='running'));$('tabPlan').setAttribute('aria-selected',String(workTab!=='running'));
+    $('workRows').replaceChildren();let shown=0;
+    for(const [n,[id,items]] of groups.entries()){
+      if(shown++>=workLimit){$('workRows').append(button(`Xem thêm ${groups.length-workLimit} LSX`,()=>work(async()=>{workLimit+=5;renderWork();})));break;}
+      const card=node('article'),first=items[0],isRunning=workTab==='running',title=node('div'),lines=node('div'),action=node('div');
+      card.className='work-card '+(isRunning?'running':first.is_next?'next':'');title.className='work-title';
+      if(!isRunning){const no=node('span',String(n+1));no.className='no';title.append(no);}
+      title.append(node('strong',first.official_code));
+      const state=node('span',first.status);state.className='badge '+(isRunning?'running':'');title.append(state);
+      if(!isRunning&&first.is_next){const next=node('span','Tiếp theo');next.className='badge next';title.append(next);}
+      lines.className='work-lines';for(const item of items)lines.append(node('span',`${item.order_line_id} · ${item.product_id} · còn ${number(item.remaining_qty)} cái`));
+      action.className='work-action';action.append(button(isRunning?'Ghi nhật ký':'Chọn và ghi nhật ký',()=>openEntry(id)));
+      card.append(title,action,lines);$('workRows').append(card);}
+    if(!groups.length){const empty=node('div',workTab==='running'?'Máy này chưa có LSX đang chạy. Chọn LSX ở tab Kế hoạch để bắt đầu.':'Không có LSX tiếp theo trong kế hoạch của máy này.');empty.className='work-empty';$('workRows').append(empty);}
+  }
   async function loadWork(){
     const machine=$('machine').value;if(!machine)throw Error('Chọn máy trước.');
     const data=await api('machines/'+encodeURIComponent(machine)+'/work?'+new URLSearchParams({stage:'forming',page:workPage,size:100}));
     workTotal=data.total;$('workRows').replaceChildren();const groups=new Map();
     for(const item of data.items){if(!groups.has(item.run_id))groups.set(item.run_id,[]);groups.get(item.run_id).push(item);}
-    for(const [id,items]of groups){const card=node('article');card.className='work-card';card.append(node('strong',`${items[0].official_code} · ${items[0].status}`));
-      for(const item of items)card.append(node('p',`${item.order_line_id} · ${item.product_id} · còn ${number(item.remaining_qty)} cái`));
-      card.append(button('Ghi nhật ký LSX '+items[0].official_code,()=>openEntry(id)));$('workRows').append(card);}
-    if(!groups.size)$('workRows').textContent='Không có CTĐH còn thực hiện được, đã phát và đang gán cho máy này.';
+    workGroups=[...groups];renderWork();
     $('workPage').textContent=`Trang ${workPage} · ${workTotal} CTĐH–LSX`;$('workPrev').disabled=workPage<=1;$('workNext').disabled=workPage*100>=workTotal;
   }
   function contextPath(id,setup=null,editing=null,withInterval=false){
@@ -71,8 +88,8 @@
     $('entryForm').reset();$('entry').hidden=false;$('entryTitle').textContent=(editing?'Sửa nhật ký · ':'Ghi nhật ký · ')+ctx.official_code;
     $('entryInfo').textContent=`${ctx.machine.name} · ${ctx.status} · cùng LSX qua nhiều ngày/máy`;
     $('start').value=local(ctx.defaults.start);$('end').value=local(ctx.defaults.end);$('endNow').checked=!editing;
-    $('goodSheets').value=ctx.journal?.good_sheets??'';$('ngSheets').value=ctx.journal?.ng_sheets??0;
-    const params=ctx.defaults.parameters;for(const [id,key]of [['actualSpeed','seconds_per_cycle'],['actualPull','pull_mm'],['actualWeight','sheet_weight_kg']])$(id).value=params[key]==null?'':key==='sheet_weight_kg'?Number(params[key])*1000:params[key];
+    $('goodSheets').value=ctx.journal?.good_sheets??0;$('ngSheets').value=ctx.journal?.ng_sheets??0;
+    const params=ctx.defaults.parameters||{},plan=ctx.reference_parameters||{};for(const [id,key]of [['actualSpeed','seconds_per_cycle'],['actualPull','pull_mm'],['actualWeight','sheet_weight_kg']]){const v=params[key]??plan[key];$(id).value=v==null?'':key==='sheet_weight_kg'?Number(v)*1000:v;$(id).required=!(ctx.journal&&ctx.journal.snapshot&&ctx.journal.snapshot.parameters&&ctx.journal.snapshot.parameters[key]==null);}
     $('note').value=ctx.journal?.snapshot.note||'';$('editReasonLabel').hidden=!editing;$('editReason').required=!!editing;
     $('episodeAction').value=ctx.journal?.snapshot.forming_entry_v1?.episode_action||'continue';$('episodeAction').disabled=!!editing;
     historyPage=1;renderEpisodes();renderItems();renderSources(false);renderContext();await loadSummary();$('entry').scrollIntoView({block:'start'});
@@ -85,10 +102,11 @@
     const cycles=Number($('goodSheets').value||0)+Number($('ngSheets').value||0),speed=Number($('actualSpeed').value),calculated=$('goodSheets').value!==''&&$('actualSpeed').value!==''&&speed>0?cycles*speed:null;
     $('elapsedMinutes').value=elapsed==null?'':hhmm(elapsed);
     $('calculatedTime').value=calculated==null?'':hhmm(calculated);
-    const remaining=elapsed==null||calculated==null?null:elapsed-calculated;
-    $('remainingTime').value=remaining==null?'':hhmm(remaining);$('remainingTime').classList.toggle('warning',remaining!=null&&remaining<0);
+    // Còn lại = tính toán − ghi nhận. Âm = thực tế vượt định mức (đỏ); không âm = thời gian còn lại (đen).
+    const remaining=elapsed==null||calculated==null?null:calculated-elapsed,over=remaining!=null&&remaining<0;
+    $('remainingTime').value=remaining==null?'':(over?'Vượt ':'')+hhmm(Math.abs(remaining));$('remainingTime').style.color=over?'#b91c1c':'';$('remainingTime').style.fontWeight=over?'700':'';
     $('calculatedTime').title=calculated==null?'Nhập số bìa và tốc độ để tính.':`${number(cycles)} bìa × ${number(speed)} giây = ${number(calculated/60)} phút`;
-    $('remainingTime').title=remaining==null?'':remaining<0?'Thời gian tính toán vượt thời gian ghi nhận; kiểm tra số bìa, tốc độ và mốc giờ.':`${number(remaining/60)} phút; gồm chỉnh máy, setup, nghỉ và dừng máy.`;
+    $('remainingTime').title=remaining==null?'':over?`Thời gian thực tế vượt định mức ${number(-remaining/60)} phút (gồm setup, nghỉ, dừng máy).`:`Còn ${number(remaining/60)} phút so với thời gian tính toán.`;
   }
   function renderContext(){
     renderDuration();
@@ -115,7 +133,7 @@
         row.append(choose,button('Xem phiếu',()=>showEvidence({qc_id:evidence.id})));$('reusableEvidence').append(row);
       }
     }
-    const reference=ctx.reference_parameters;$('referenceInfo').textContent=`Chỉ tham khảo kế hoạch: ${reference.seconds_per_cycle??'—'} giây/chu kỳ; bước kéo ${reference.pull_mm??'—'} mm; ${reference.sheet_weight_kg==null?'—':number(Number(reference.sheet_weight_kg)*1000)} gram/bìa.`;
+    const reference=ctx.reference_parameters;$('referenceInfo').textContent=`Điền sẵn từ ca trước hoặc kế hoạch; đối chiếu thực tế và sửa nếu khác. Kế hoạch: ${reference.seconds_per_cycle??'—'} giây/chu kỳ; bước kéo ${reference.pull_mm??'—'} mm; ${reference.sheet_weight_kg==null?'—':number(Number(reference.sheet_weight_kg)*1000)} gram/bìa.`;
     const pending=ctx.lots.filter(l=>Number(l.pending_handover_kg)>0);
     $('pendingInfo').textContent=ctx.reconciliation_only?'NVL đã trả/chuyển hết. Chỉ chốt đối soát với sản lượng và tiêu hao bằng 0 trước khi kết thúc LSX.':pending.length?'Chưa được dùng: '+pending.map(l=>l.receipt_id+' chờ ký nhận '+number(l.pending_handover_kg)+' kg').join('; '):'';
     renderCycles();
@@ -123,7 +141,7 @@
   function quantityInput(value,label){const input=node('input');input.type='number';input.min='0';input.max='1000000000';input.step='1';input.required=true;input.value=value;input.setAttribute('aria-label',label);return input;}
   function renderItems(){
     itemInputs=[];$('itemRows').replaceChildren();
-    for(const item of ctx.items){const saved=ctx.journal?.items.find(i=>i.order_line_id===item.order_line_id),row=node('div'),good=quantityInput(saved?.good??'',item.order_line_id+' tốt'),ng=quantityInput(saved?.ng??0,item.order_line_id+' NG');row.className='quantity-row';
+    for(const item of ctx.items){const saved=ctx.journal?.items.find(i=>i.order_line_id===item.order_line_id),row=node('div'),good=quantityInput(saved?.good??0,item.order_line_id+' tốt'),ng=quantityInput(saved?.ng??0,item.order_line_id+' NG');row.className='quantity-row';
       const entry={item,good,ng};good.oninput=ng.oninput=()=>syncSheetsFromItems(entry);
       const info=node('div');info.className='quantity-meta';info.append(node('strong',item.name),node('small',`${item.order_line_id} · Kế hoạch ${number(item.planned_qty)} cái · ${item.cavity} cavity`),node('small',`Đã chạy ${number(item.completed_qty)} · Còn ${number(item.remaining_qty)} cái`));row.append(info);for(const [input,text] of [[good,'Cái tốt'],[ng,'Cái NG']]){const label=node('label',text);label.append(input);row.append(label);}$('itemRows').append(row);itemInputs.push(entry);}
   }
@@ -153,7 +171,7 @@
     $('materialHeading').textContent=mode==='closing'?'Kg cuối kỳ':'Kg tiêu hao';$('derivedHeading').textContent=mode==='closing'?'Tiêu hao tính lại':'Cuối kỳ tính lại';
     for(const source of ctx.sources){const row=node('tr'),input=node('input'),derived=node('td');input.type='number';input.min='0';input.step='0.00000001';input.required=true;input.setAttribute('aria-label',source.receipt_id+(mode==='closing'?' kg cuối kỳ':' kg tiêu hao'));
       const saved=ctx.journal?.sources.find(s=>s.receipt_id===source.receipt_id);setKgInput(input,preserve?(old.get(source.receipt_id)??''):(saved?.[mode==='closing'?'closing_kg':'consumed_kg']??''));
-      row.append(node('td',source.receipt_id));for(const value of [source.opening_kg,source.input_kg,source.output_kg,decimal(available(source))])row.append(node('td',kgText(value)));
+      row.append(node('td',source.receipt_id+(source.received_at?' · nhận '+new Date(source.received_at.replace(' ','T')).toLocaleString('vi-VN'):'')));for(const value of [source.opening_kg,source.input_kg,source.output_kg,decimal(available(source))])row.append(node('td',kgText(value)));
       const cell=node('td');cell.append(input);row.append(cell,derived);$('sourceRows').append(row);
       function reflect(){try{derived.textContent=input.value===''?'—':kgText(decimal(available(source)-kg(inputKg(input))));}catch{derived.textContent='Số kg chưa hợp lệ';}}
       input.oninput=()=>{delete input.dataset.exactKg;delete input.dataset.displayKg;reflect();};input.onblur=()=>{if(input.value!==''){try{setKgInput(input,inputKg(input));reflect();}catch{derived.textContent='Số kg chưa hợp lệ';}}};reflect();sourceInputs.push({source,input});
@@ -163,7 +181,12 @@
   async function refreshContext(acceptRunChange=false){
     if(!runId)throw Error('Chọn LSX trước.');const old=ctx,updated=await api(contextPath(runId,$('episode').value,editId,true));
     if(updated.assignment_id!==old.assignment_id||(!acceptRunChange&&updated.run_version!==old.run_version))throw Error('LSX/phân công đã đổi. Đóng màn hình nhập rồi chọn lại; giữ số kiểm đếm của bạn để đối chiếu.');
-    ctx=updated;renderSources(true);renderContext();return old.source_hash!==updated.source_hash||old.sample_basis?.qc_id!==updated.sample_basis?.qc_id||old.sample_basis?.qc_version!==updated.sample_basis?.qc_version||old.episode?.version!==updated.episode?.version;
+    ctx=updated;renderSources(true);renderContext();
+    const stamp=v=>new Date(String(v).replace(' ','T')).toLocaleString('vi-VN');
+    if(old.source_hash!==updated.source_hash&&(updated.late_receipts||[]).length){
+      const late=updated.late_receipts.map(l=>`${l.receipt_id} (${number(l.kg)} kg) ký nhận lúc ${stamp(l.received_at)}`).join('; ');
+      throw Error(`NVL ${late} — sau giờ kết thúc nhật ký ${stamp(zoned($('end').value))} nên chưa dùng được cho khoảng này. Đổi giờ kết thúc từ lúc nhận NVL trở đi hoặc kiểm tra giờ ký nhận.`);}
+    return old.source_hash!==updated.source_hash||old.sample_basis?.qc_id!==updated.sample_basis?.qc_id||old.sample_basis?.qc_version!==updated.sample_basis?.qc_version||old.episode?.version!==updated.episode?.version;
   }
   async function loadSummary(){
     if(!runId)return;const selected=runId,data=await api('forming/runs/'+encodeURIComponent(selected)+'/summary');if(selected!==runId)return;
@@ -177,8 +200,9 @@
   }
   function materialDescription(material){
     if(!material)return 'Chưa có thông tin NVL';
-    const dimension=value=>value==null?'—':Number(value).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:8});
-    return [(material.resin||'')+(material.grade?'-'+material.grade:''),material.color,`${dimension(material.thickness)}*${dimension(material.width)}`].filter(Boolean).join(' ');
+    const gradeText=value=>/^0\.\d+$/.test(String(value))?new Intl.NumberFormat('vi-VN',{style:'percent',maximumFractionDigits:2}).format(Number(value)):String(value??'');
+    const dimension=value=>value==null?'—':Number(value).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:2});
+    return [(material.resin||'')+(material.grade?'-'+gradeText(material.grade):''),material.color,`${dimension(material.thickness)}*${dimension(material.width)}`].filter(Boolean).join(' ');
   }
   async function save(){
     if(pendingSave){await submit(pendingSave);return;}
@@ -187,6 +211,7 @@
     if(!$('entryForm').reportValidity())throw Error($('saveMessage').textContent||'Kiểm tra các trường chưa hợp lệ trước khi lưu.');
     if(await refreshContext())throw Error('Nguồn/phiếu mẫu/đợt đã thay đổi. Dữ liệu đã nạp lại; kiểm tra các số thực tế rồi nhấn Lưu lần nữa.');
     if(ctx.reconciliation_only&&(Number($('goodSheets').value)||Number($('ngSheets').value)))throw Error('NVL đã trả/chuyển hết; nhật ký này chỉ dùng đối soát, sản lượng phải bằng 0.');
+    if((Number($('goodSheets').value)||0)+(Number($('ngSheets').value)||0)>0&&sourceInputs.length&&sourceInputs.every(s=>s.input.value===''||kg(inputKg(s.input))<=0&&$('materialMode').value!=='closing'||$('materialMode').value==='closing'&&kg(inputKg(s.input))>=available(s.source)))throw Error('Đã có sản lượng nhưng tiêu hao NVL đang bằng 0: nhập kg tiêu hao (hoặc kg cuối kỳ nhỏ hơn lượng có thể sử dụng) cho ít nhất một nguồn nhựa.');
     for(const source of sourceInputs)if(kg(inputKg(source.input))>available(source.source))throw Error(source.source.receipt_id+': số kiểm đếm/tiêu hao vượt lượng có thể sử dụng.');
     const optional=id=>$(id).value===''?null:Number($(id).value);
     const payload={id:draftId,run_version:ctx.run_version,version:ctx.journal?.version??null,machine_id:ctx.machine.id,assignment_id:ctx.assignment_id,
@@ -204,7 +229,7 @@
     const path='forming/runs/'+encodeURIComponent(request.runId)+'/logs'+(request.editId?'/'+encodeURIComponent(request.editId):'');let result;
     try{result=await api(path,{method:request.editId?'PUT':'POST',headers:{'Content-Type':'application/json','Idempotency-Key':request.key},body:JSON.stringify(request.payload)});}
     catch(error){if(error.status&&error.status<500)pendingSave=null;throw Error(error.message+' · Nếu mất kết nối, nhấn Lưu để gửi lại đúng thao tác; sửa ô nhập sẽ tạo yêu cầu mới.');}
-    pendingSave=null;ctx=null;$('entry').hidden=true;$('message').textContent=`Đã lưu nhật ký · ${result.official_code}. ${request.payload.episode_action==='close'?'Đợt đã kết thúc. Lần chạy tiếp theo có bộ bằng chứng QC riêng.':'LSX tiếp tục. Có thể bổ sung bằng chứng QC ngay trên nhật ký.'}`;
+    pendingSave=null;ctx=null;$('entry').hidden=true;$('message').textContent=`Đã lưu nhật ký · ${result.official_code}. ${request.payload.episode_action==='close'?'Đợt đã kết thúc, LSX rời khỏi máy; chỉ hiện lại khi được sắp lịch chạy tiếp.':'LSX tiếp tục. Có thể bổ sung bằng chứng QC ngay trên nhật ký.'}`;
     historyPage=1;const refreshed=await Promise.allSettled([loadSummary(),loadWork()]);
     if(refreshed.some(result=>result.status==='rejected'))$('message').textContent+=' Nhật ký đã được ghi; một số bảng chưa tải lại được, hãy Tra cứu lại.';
   }
@@ -222,7 +247,7 @@
     for(const source of journal.sources)box.append(node('p',`${source.receipt_id}: ${kgText(source.opening_kg)} + ${kgText(source.input_kg)} − ${kgText(source.output_kg)} − ${kgText(source.consumed_kg)} = ${kgText(source.closing_kg)} kg`));
     if(journal.setup_id){for(const check_type of ['QC ĐẦU CA','QC GIỮA CA','QC CUỐI CA']){const reference=journal.snapshot.forming_entry_v1?.qc_evidence?.find(e=>e.check_type===check_type);box.append(button('▤ '+check_type,()=>showEvidence(reference?{qc_id:reference.qc_id}:{setup_id:journal.setup_id,check_type,journal_id:journal.id})));}}
     $('editJournal').disabled=!journal.sample_basis&&!journal.snapshot.forming_entry_v1;$('journal').showModal();}
-  $('machine').onchange=()=>work(async()=>{ctx=null;runId=null;editId=null;pendingSave=null;$('entry').hidden=true;$('summary').hidden=true;workPage=1;historyPage=1;historyTotal=0;$('historyRows').replaceChildren();await loadWork();});
+  $('machine').onchange=()=>work(async()=>{ctx=null;runId=null;editId=null;pendingSave=null;$('entry').hidden=true;$('summary').hidden=true;workPage=1;workLimit=5;historyPage=1;historyTotal=0;$('historyRows').replaceChildren();await loadWork();});
   $('refreshWork').onclick=()=>work(async()=>{await loadWork();if(runId)await loadSummary();});$('workPrev').onclick=()=>work(async()=>{if(workPage>1){workPage--;await loadWork();}});$('workNext').onclick=()=>work(async()=>{if(workPage*100<workTotal){workPage++;await loadWork();}});
   $('goodSheets').oninput=()=>syncItemsFromSheets('good');$('ngSheets').oninput=()=>syncItemsFromSheets('ng');$('actualSpeed').oninput=renderDuration;
   $('end').oninput=()=>{$('endNow').checked=false;renderDuration();};$('start').oninput=renderDuration;$('start').onchange=()=>{if(ctx)renderContext();};
@@ -236,6 +261,7 @@
   $('entryForm').addEventListener('invalid',event=>{const field=event.target.getAttribute('aria-label')||event.target.closest('label')?.firstChild?.textContent?.trim()||'Thông tin nhập';$('saveMessage').textContent=field+': '+event.target.validationMessage;$('saveMessage').hidden=false;},true);
   $('cancelEntry').onclick=()=>{$('entry').hidden=true;ctx=null;pendingSave=null;};
   $('historyPrev').onclick=()=>work(async()=>{if(historyPage>1){historyPage--;await loadHistory();}});$('historyNext').onclick=()=>work(async()=>{if(historyPage*25<historyTotal){historyPage++;await loadHistory();}});
+  $('tabRunning').onclick=()=>{workTab='running';renderWork();};$('tabPlan').onclick=()=>{workTab='plan';renderWork();};
   $('closeJournal').onclick=()=>$('journal').close();$('editJournal').onclick=()=>work(async()=>{const selected=journal;$('journal').close();if($('machine').value!==selected.actual_machine_id){await machines();$('machine').value=selected.actual_machine_id;}await openEntry(selected.run_id,selected.id);});
   // Opening this dedicated page is the activation condition for the small machine catalog.
   work(machines);

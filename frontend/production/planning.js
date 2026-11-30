@@ -77,7 +77,7 @@
     if(token!==pickerRequest)return;
     pickerTotal=data.total;$('pickerResults').replaceChildren();$('pickerMessage').textContent='';
     for(const item of data.items){
-      const title=kind==='molds'?[item.MaCC,item.Ma_Khuon,item.TenCC,item.MaSP,item.Trang_Thai]:kind==='materials'?[item.id,item.grade,item.color,`${item.thickness} × ${item.width} mm`]:[item.id,item.name,item.code,kind==='machines'?kinds[item.kind]:item.unit];
+      const title=kind==='molds'?[item.MaCC,item.Ma_Khuon,item.TenCC,item.MaSP,item.Trang_Thai]:kind==='materials'?[item.id,/^0\.\d+$/.test(String(item.grade))?new Intl.NumberFormat('vi-VN',{style:'percent',maximumFractionDigits:2}).format(Number(item.grade)):item.grade,item.color,`${item.thickness} × ${item.width} mm`]:[item.id,item.name,item.code,kind==='machines'?kinds[item.kind]:item.unit];
       $('pickerResults').append(button(title.filter(Boolean).join(' · '),()=>{
         if(kind==='products'){
           if(standardItems.some(i=>i.product_id===item.id)){$('pickerMessage').textContent='Sản phẩm đã có trong cấu hình.';return;}

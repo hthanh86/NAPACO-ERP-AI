@@ -112,6 +112,11 @@ def project(db):
             aliases=[NAMES.get(key+'_LEGACY','')]
             name=next((n for n in aliases if n in raw[group]),name)
         rows=raw[group].get(name)
+        # MySQL is the source of truth: when the migration baseline has no
+        # sheet for an operation table, build an empty header-only projection
+        # so rows are still filled from MySQL below.
+        if rows is None and group=='operation':
+            rows=raw[group][name]=[list(COLS[key].values())]
         if rows is None:continue
         header,pos=layout(rows,key)
         idpos=pos['ID']
@@ -227,9 +232,6 @@ def rows_to_models(db,key,rows,before=None):
         elif model is OrderLine:
             obj.product_id=obj.source_product_id if obj.source_product_id in products else None
             if obj.staff_id and obj.staff_id not in staff:raise ValueError('Nhân viên không tồn tại: '+obj.staff_id)
-            if 'UNIT' not in pos:
-                p=db.get(Product,obj.product_id) if obj.product_id else None
-                obj.unit=obj.unit or (p.unit if p else '')
             if not fresh:
                 order=db.get(Order,obj.order_id)
                 if order:order.version+=1

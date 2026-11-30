@@ -68,7 +68,7 @@
     .excess { color: #b91c1c; font-weight: 600; }
     [hidden] { display: none !important; }
   </style>
-</head>
+<script src="/static/shared/number-round.js"></script></head>
 <body class="erp-shell">
   <?!= renderOrderMenu_(appUrl, filmMode) ?>
   <main id="filmPage" data-mode="<?= filmMode ?>" data-copy="<?= copyIds ?>">
@@ -193,7 +193,7 @@
   let grades = [];
   let densities = new Map();
   const quantityFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 20 });
-  const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
+  const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
   let data;
   let materialOptions;
   let materialColors = [];
