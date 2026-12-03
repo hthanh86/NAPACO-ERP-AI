@@ -12,7 +12,7 @@ from sqlalchemy import select,func,or_
 from fastapi.encoders import jsonable_encoder
 from app.auth.security import require
 from app.integrations.google.oauth import cipher
-from app.modules.qc.signing import identity
+from app.modules.qc.signing import identity,same_signer
 from app.modules.qc.mapping import digest
 from app.modules.materials.inventory.handover_models import MaterialHandover as H
 from app.modules.materials.inventory import allocation_service as material
@@ -156,23 +156,30 @@ def check_role(db,user,row,role):
     if role=='receipt' and not row.issue_signature:material.fail('Phiếu chưa có chữ ký cấp hợp lệ.',409)
 
 
+def receipt_not_issuer(row,role,actor):
+    if role=='receipt' and same_signer((row.issue_signature or {}).get('signer_name') or (row.issue_signature or {}).get('name'),actor['signer_name']):
+        material.fail('Người nhận không được trùng người cấp ('+actor['signer_name']+'). Hãy để người nhận thực tế ký nhận.',409)
+
+
 def confirm_signature(db,user,request,row,data):
     check_role(db,user,row,data.role)
-    actor=identity(request,db,user)
+    actor=identity(request,db,user,data.signer_name)
+    receipt_not_issuer(row,data.role,actor)
     signed={**actor,'scope':'material_handover_v1','role':data.role,'document_id':row.id,'version':row.version,
         'signed_at':datetime.now(timezone.utc).isoformat(),'nonce':uuid4().hex,
-        'method':'google_oauth_internal_drawn','content_hash':content(row,data.role,data.signature)}
+        'method':'simple_name_drawn','content_hash':content(row,data.role,data.signature)}
     token=cipher().encrypt(json.dumps(signed).encode()).decode()
-    return {'confirmation':token,'name':actor['name'],'email':actor['email'],'signed_at':signed['signed_at']}
+    return {'confirmation':token,'signer_name':actor['signer_name'],'name':actor['name'],'email':actor['email'],'signed_at':signed['signed_at']}
 
 
 def verify_signature(db,user,request,row,data):
-    actor=identity(request,db,user)
+    actor=identity(request,db,user,data.signer_name)
+    receipt_not_issuer(row,data.role,actor)
     try:
         signed=json.loads(cipher().decrypt((data.confirmation or '').encode(),ttl=8*3600))
         if any(signed.get(k)!=v for k,v in {'scope':'material_handover_v1','role':data.role,'document_id':row.id,
                 'version':row.version,'user_id':user.id,'session':actor['session'],
-                'google_subject':actor['google_subject'],'content_hash':content(row,data.role,data.signature)}.items()):raise ValueError()
+                'signer_name':actor['signer_name'],'content_hash':content(row,data.role,data.signature)}.items()):raise ValueError()
     except (InvalidToken,ValueError,TypeError,KeyError):
         material.fail('Nội dung, nét ký hoặc phiên xác nhận đã thay đổi. Hãy ký xác nhận lại.',422)
     return {**signed,'signature':data.signature,'confirmed_at':signed['signed_at'],
@@ -243,7 +250,7 @@ def edit(db,user,request,identifier,data):
     snapshot=dict(row.snapshot);snapshot['note']=note
     if data.mode=='revision':
         snapshot['revisions']=[*snapshot.get('revisions',[]),{'revision':len(snapshot.get('revisions',[]))+1,'edited_at':stamp.isoformat(),
-            'edited_by':user.id,'before':encoded(before),'signer':proof['name'],'content_hash':proof['content_hash']}]
+            'edited_by':user.id,'before':encoded(before),'signer':proof.get('signer_name') or proof['name'],'content_hash':proof['content_hash']}]
     row.snapshot=encoded(snapshot)
     if issued!=row.issued_at:
         movement=db.scalar(select(FilmMovement).where(FilmMovement.id==row.movement_id).with_for_update())

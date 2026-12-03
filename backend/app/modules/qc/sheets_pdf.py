@@ -51,7 +51,11 @@ def export(token, identifier, gid, rows, columns):
 def render(db,user,obj,token,progress=None):
     from app.modules.qc.drive_bundle import JOB,call
     saved=deepcopy(obj.form_data);definition=saved['template'];layout=definition['mapping'];snap=definition['snapshot']
-    if not saved.get('signer') or not saved['input'].get('signature') or not layout.get('signature_cell'):
+    sample=saved.get('production_sample_v1')
+    if sample and sample.get('state') not in {'draft','signing','signed'}:
+        raise HTTPException(409,'Phiếu mẫu đã hủy; không xuất PDF.')
+    # A multi-signer sample may be exported as a draft: signers who have not signed leave their area blank.
+    if not layout.get('signature_cell') or (not sample and (not saved.get('signer') or not saved['input'].get('signature'))):
         raise HTTPException(422,'Phiếu cần chữ ký OAuth và mapping vị trí ký đã duyệt trước khi xuất PDF.')
     revision=mapping.digest(saved)
     source=sheets.first_tab(db,user,definition['spreadsheet_id'],True)
@@ -105,7 +109,8 @@ def render(db,user,obj,token,progress=None):
     for slot_index,slot in enumerate(slots):
         signature=confirmations.get(slot['role'])
         if signature:proof,strokes=signature['proof'],signature['strokes']
-        elif len(slots)==1:proof,strokes=saved['signer'],saved['input']['signature']
+        elif len(slots)==1 and saved.get('signer') and saved['input'].get('signature'):proof,strokes=saved['signer'],saved['input']['signature']
+        elif sample:continue  # draft sample: this signer has not signed yet
         else:raise HTTPException(422,'Chưa đủ chữ ký theo các vùng đã duyệt trên template.')
         r0,c0,r1,c1=mapping.region(snap,slot['cell'],slot.get('end_cell'))
         area={'sheetId':gid,'startRowIndex':r0,'endRowIndex':r1,'startColumnIndex':c0,'endColumnIndex':c1}

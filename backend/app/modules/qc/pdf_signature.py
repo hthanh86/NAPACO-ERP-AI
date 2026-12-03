@@ -67,7 +67,7 @@ def apply_signature(content, data, marker, background):
         c.drawPath(path)
     if 'QC-Signature' not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(TTFont('QC-Signature','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
-    label=data['signer']['name'];font_size=min(8,(x1-x0-8)/max(pdfmetrics.stringWidth(label,'QC-Signature',1),1))
+    label=data['signer'].get('signer_name') or data['signer']['name'];font_size=min(8,(x1-x0-8)/max(pdfmetrics.stringWidth(label,'QC-Signature',1),1))
     if font_size < 4:
         raise HTTPException(422, 'Vùng chữ ký không đủ rộng để hiển thị tên người ký.')
     c.setFillColorRGB(*ink);c.setFont('QC-Signature',font_size)
@@ -76,7 +76,7 @@ def apply_signature(content, data, marker, background):
     writer=PdfWriter(clone_from=reader)
     writer.pages[page_index].merge_page(PdfReader(BytesIO(out.getvalue())).pages[0])
     writer.add_metadata({'/Title':data['context']['qc_id']+'_Bien_Ban_Kiem_Tra',
-                         '/Author':data['signer']['name'],'/Subject':'Internal QC acknowledgement '+data['signer']['content_hash'],
+                         '/Author':data['signer'].get('signer_name') or data['signer']['name'],'/Subject':'Internal QC acknowledgement '+data['signer']['content_hash'],
                          '/Keywords':'Signed '+data['signer'].get('signed_at','')})
     final=BytesIO();writer.write(final)
     verified=PdfReader(BytesIO(final.getvalue()))

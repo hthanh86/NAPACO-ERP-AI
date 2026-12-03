@@ -33,7 +33,7 @@ def handover_context(context,monkeypatch):
     db.add(FilmPO(id=c.key,status='Đang đặt'));db.flush()
     db.add(FilmLine(id=c.key,po_id=c.key,material_id=c.key,resin='PET',quantity=100,status='Nhận một phần'));db.flush()
     db.add(FilmReceipt(id=c.key,line_id=c.key,quantity=100,status='OK'));db.flush()
-    a=material.reserve(db,c.user,SimpleNamespace(receipt_id=c.key,order_line_id=c.key,standard_id=c.payload.standard_id,kg=Decimal(20),note='Hold'))
+    a=material.reserve(db,c.user,SimpleNamespace(receipt_id=c.key,order_line_id=c.key,standard_id=c.payload.standard_id,kg=Decimal(20),note='Hold',confirm_warnings=True))
     c.allocation=db.get(MaterialAllocation,a['id'])
     c.payload=c.payload.model_copy(update={'materials':[RunMaterialInput(allocation_id=a['id'],kg=Decimal(20))]})
     runs.save_run(db,c.user,c.payload);freeze(c)
@@ -41,9 +41,7 @@ def handover_context(context,monkeypatch):
     release_service.release(db,c.user,c.key,VersionInput(version=c.run.version,note='Release'))
     c.receiver=User(id=c.key+'RECV',name='Receiver',role='LOCAL_ADMIN',active=True,source={});db.add(c.receiver);db.flush()
     test_cipher=Fernet(Fernet.generate_key());monkeypatch.setattr(service,'cipher',lambda:test_cipher)
-    monkeypatch.setattr(service,'identity',lambda request,db,user:{'user_id':user.id,'name':user.name,'email':user.email,
-        'google_subject':'google:'+user.id,'session':request.session})
-    c.request=SimpleNamespace(session='issuer-session');c.receive_request=SimpleNamespace(session='receiver-session')
+    c.request=SimpleNamespace(cookies={'napaco_session':'issuer-session'});c.receive_request=SimpleNamespace(cookies={'napaco_session':'receiver-session'})
     return c
 
 
@@ -52,9 +50,10 @@ def draft(c,kg=10):
         production_order_id=c.key,kg=Decimal(kg),note='Measured handover'))
 
 
-def signature(c,doc,role,*,user=None,request=None):
+def signature(c,doc,role,*,user=None,request=None,signer_name=None):
     user=user or c.user;request=request or c.request
-    data=HandoverSign(version=doc['version'],role=role,signature=[[(.1,.2),(.3,.5),(.8,.4)]])
+    data=HandoverSign(version=doc['version'],role=role,signature=[[(.1,.2),(.3,.5),(.8,.4)]],
+        signer_name=signer_name or ('Trần Thị Nhận' if role=='receipt' else 'Nguyễn Văn Cấp'))
     proof=service.confirm_signature(c.db,user,request,service.lock(c.db,doc['id'],doc['version']),data)
     return data.model_copy(update={'confirmation':proof['confirmation']})
 
@@ -93,7 +92,7 @@ def test_pending_cannot_be_returned_or_consumed(handover_context):
 
 def test_signature_is_bound_to_user_session_document_role_and_strokes(handover_context):
     c=handover_context;doc=draft(c);data=signature(c,doc,'issue')
-    with pytest.raises(HTTPException):service.sign(c.db,c.user,SimpleNamespace(session='other'),doc['id'],data)
+    with pytest.raises(HTTPException):service.sign(c.db,c.user,SimpleNamespace(cookies={'napaco_session':'other'}),doc['id'],data)
     with pytest.raises(HTTPException):service.sign(c.db,c.receiver,c.request,doc['id'],data)
     changed=data.model_copy(update={'signature':[[(.2,.2),(.9,.9)]]})
     with pytest.raises(HTTPException):service.sign(c.db,c.user,c.request,doc['id'],changed)
@@ -102,6 +101,25 @@ def test_signature_is_bound_to_user_session_document_role_and_strokes(handover_c
     wrong_role=data.model_copy(update={'role':'receipt'})
     with pytest.raises(HTTPException):service.sign(c.db,c.user,c.request,doc['id'],wrong_role)
     assert stock(c)==100
+
+
+def test_signer_name_required_and_bound_between_confirm_and_sign(handover_context):
+    c=handover_context;doc=draft(c)
+    blank=HandoverSign(version=doc['version'],role='issue',signature=[[(.1,.2),(.8,.4)]])
+    with pytest.raises(HTTPException) as e:service.confirm_signature(c.db,c.user,c.request,service.lock(c.db,doc['id'],doc['version']),blank)
+    assert e.value.status_code==422 and 'tên người ký' in e.value.detail
+    data=signature(c,doc,'issue')
+    with pytest.raises(HTTPException) as e:service.sign(c.db,c.user,c.request,doc['id'],data.model_copy(update={'signer_name':'Người Khác'}))
+    assert e.value.status_code==422
+
+
+@pytest.mark.parametrize('name',['Nguyễn Văn Cấp','  nguyễn   văn CẤP '])
+def test_receiver_cannot_have_same_name_as_issuer(handover_context,name):
+    c=handover_context;doc=issue(c,draft(c))
+    with pytest.raises(HTTPException) as e:
+        service.confirm_signature(c.db,c.receiver,c.receive_request,service.lock(c.db,doc['id'],doc['version']),
+            HandoverSign(version=doc['version'],role='receipt',signature=[[(.1,.2),(.8,.4)]],signer_name=name))
+    assert e.value.status_code==409 and 'trùng người cấp' in e.value.detail
 
 
 def test_received_after_shift_end_is_not_backdated_input(handover_context):

@@ -21,6 +21,7 @@ class HandoverSign(HandoverVersion):
     role:Literal['issue','receipt','edit']
     signature:list[Stroke]=Field(min_length=1,max_length=100)
     confirmation:str|None=Field(None,max_length=8192)
+    signer_name:str=Field('',max_length=80)
     at:datetime|None=None  # giờ cấp/nhận thực tế (giờ địa phương); trống = hiện tại
 
     @field_validator('signature')

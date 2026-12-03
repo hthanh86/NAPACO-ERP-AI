@@ -190,9 +190,10 @@
         const whole=integerValue(row.quantity);
         for(const value of [row.id,row.checked_at?.replace('T',' '),row.check_type,row.object_type,row.production_order_code||(row.production_order_id?'LSX cũ':''),whole?BigInt(whole).toLocaleString('vi-VN'):'',row.result,row.staff_name])tr.append(element('td',value??''));
         const sync=element('td'),labels={PENDING:'Chờ xử lý',PROCESSING:'Đang hoàn thiện hồ sơ',COMPLETED:'Đã lưu đầy đủ',FAILED:'Lỗi đồng bộ'};
-        sync.append(element('strong',row.sync_status?row.sync_status+' · '+labels[row.sync_status]:'Hồ sơ trước queue'));
+        sync.append(element('strong',row.sync_status?row.sync_status+' · '+(row.sync_status==='COMPLETED'&&row.signatures_missing?.length?'Đã đồng bộ bản nháp (chưa đủ chữ ký)':labels[row.sync_status]):'Hồ sơ trước queue'));
         if(row.sync_step)sync.append(element('p',row.sync_step));
         if(row.sync_error)sync.append(element('p',row.sync_error));
+        if(row.signatures_missing?.length){const warn=element('p','⚠ Chưa đủ chữ ký: '+row.signatures_missing.map(role=>({technical:'Kỹ thuật',production_lead:'Tổ trưởng sản xuất',qc:'QC'})[role]||role).join(', '));warn.style.color='#b45309';warn.style.fontWeight='600';sync.append(warn);}
         if(['FAILED','PENDING','COMPLETED'].includes(row.sync_status)&&(user.permissions.includes('QC_EDIT')||row.staff_id===user.id&&user.permissions.includes('QC_CREATE'))){
           const retry=element('button',row.sync_status==='COMPLETED'?'Đồng bộ lại hồ sơ':'Thử lại đồng bộ');retry.type='button';retry.onclick=async()=>{retry.disabled=true;try{await api('/api/qc/'+encodeURIComponent(row.id)+'/retry-sync',{method:'POST'});await loadList(listPage);}catch(error){$('message').textContent=error.message;retry.disabled=false;}};sync.append(retry);
         }

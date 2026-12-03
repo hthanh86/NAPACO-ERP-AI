@@ -11,7 +11,7 @@ from cryptography.fernet import InvalidToken
 from sqlalchemy import select, func, or_
 from app.auth.security import require
 from app.integrations.google.oauth import cipher
-from app.modules.qc.signing import identity
+from app.modules.qc.signing import identity,same_signer,normalize_signer_name
 from app.modules.qc import mapping, template_runtime as runtime
 from app.modules.qc.models import QualityCheck as QC
 from app.modules.production import run_service as runs, release_service as release
@@ -225,16 +225,17 @@ def require_role(db,user,role):
 def signing_content(obj,data):
     content=deepcopy(obj.form_data)
     return mapping.digest({'scope':SAMPLE,'id':obj.id,'version':data.version,'role':data.role,
-        'content':content,'strokes':data.model_dump(mode='json')['signature']})
+        'content':content,'strokes':data.model_dump(mode='json')['signature'],'signer_name':normalize_signer_name(data.signer_name)})
 
 
 def signable(db,user,obj,data):
+    signer_name=normalize_signer_name(data.signer_name)
     require_role(db,user,data.role)
     metadata=sample(obj)
     if metadata['state'] not in {'draft','signing'} or data.role in metadata['signatures']:fail('Phiếu đã hủy/đủ ký hoặc vai trò đã ký.',409)
     roles=mapping.required_signers(obj.form_data['template']['mapping'])
     if data.role not in roles:fail('Vai trò không thuộc các vị trí ký đã duyệt của template.',409)
-    if obj.form_data['template']['mapping'].get('signatures') and any(signature['proof']['user_id']==user.id for signature in metadata['signatures'].values()):fail('Mỗi vị trí xác nhận cần người ký khác nhau.',409)
+    if obj.form_data['template']['mapping'].get('signatures') and any(same_signer(signature['proof'].get('signer_name') or signature['proof'].get('name'),signer_name) for signature in metadata['signatures'].values()):fail('Mỗi vị trí xác nhận cần người ký khác nhau (tên người ký không được trùng).',409)
     setup=setup_lock(db,obj.object_id);validate_episode(db,setup)
     if metadata['episode_fingerprint']!=info(setup)['fingerprint']:fail('Phiếu không khớp đợt chạy.',409)
     from types import SimpleNamespace
@@ -246,21 +247,21 @@ def signable(db,user,obj,data):
 
 def confirm(db,user,request,identifier,data):
     obj=qc_lock(db,identifier,data.version);signable(db,user,obj,data)
-    actor=identity(request,db,user)
+    actor=identity(request,db,user,data.signer_name)
     proof={**actor,'scope':SAMPLE,'document_id':identifier,'version':data.version,'role':data.role,
         'content_hash':signing_content(obj,data),'signed_at':datetime.now(timezone.utc).isoformat(),'nonce':uuid4().hex,
-        'method':'google_oauth_internal_drawn'}
-    return {'confirmation':cipher().encrypt(json.dumps(proof).encode()).decode(),'name':user.name,'signed_at':proof['signed_at']}
+        'method':'simple_name_drawn'}
+    return {'confirmation':cipher().encrypt(json.dumps(proof).encode()).decode(),'name':user.name,'signer_name':actor['signer_name'],'signed_at':proof['signed_at']}
 
 
 def sign(db,user,request,identifier,data):
-    obj=qc_lock(db,identifier,data.version);setup=signable(db,user,obj,data);actor=identity(request,db,user)
+    obj=qc_lock(db,identifier,data.version);setup=signable(db,user,obj,data);actor=identity(request,db,user,data.signer_name)
     try:
         proof=json.loads(cipher().decrypt((data.confirmation or '').encode(),ttl=8*3600))
         if any(proof[key]!=value for key,value in {'scope':SAMPLE,'document_id':identifier,'version':data.version,
-                'role':data.role,'user_id':user.id,'session':actor['session'],'google_subject':actor['google_subject'],
+                'role':data.role,'user_id':user.id,'session':actor['session'],'signer_name':actor['signer_name'],
                 'content_hash':signing_content(obj,data)}.items()):raise ValueError()
-    except (InvalidToken,ValueError,KeyError,TypeError):fail('Nội dung hoặc phiên ký thay đổi; xác nhận lại bằng đúng tài khoản Google.',422)
+    except (InvalidToken,ValueError,KeyError,TypeError):fail('Nội dung hoặc phiên ký thay đổi; xác nhận lại nội dung và tên người ký.',422)
     saved=deepcopy(obj.form_data);metadata=saved[SAMPLE]
     metadata['signatures'][data.role]={'strokes':data.model_dump(mode='json')['signature'],
         'proof':proof,'accepted_at':release.now().isoformat()}
@@ -270,7 +271,7 @@ def sign(db,user,request,identifier,data):
         qc=metadata['signatures']['qc']
         saved['signer']={k:v for k,v in qc['proof'].items() if k!='session'}
         saved['input']['signature']=qc['strokes']
-        saved['context'].update(signer_name=qc['proof']['name'],signed_at=qc['proof']['signed_at'])
+        saved['context'].update(signer_name=qc['proof'].get('signer_name') or qc['proof']['name'],signed_at=qc['proof']['signed_at'])
         for f in saved['template']['mapping']['fields']:
             if f['kind']=='ERP':saved['auto_values'][f['id']]=str(saved['context'].get(f['source'],''))
     obj.form_data=saved

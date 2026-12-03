@@ -119,8 +119,8 @@ def download_pdf(identifier: str, user=Depends(current_user), db=Depends(get_db)
     obj = db.get(QualityCheck, identifier)
     if obj is None or not obj.form_data:
         raise HTTPException(404, 'Phiếu chưa có biểu mẫu ERP.')
-    if (obj.form_data or {}).get('production_sample_v1',{}).get('state') not in {None,'signed'}:
-        raise HTTPException(409,'Phiếu mẫu chưa đủ xác nhận hoặc đã hủy; chưa có bản phiếu dùng chạy.')
+    if (obj.form_data or {}).get('production_sample_v1',{}).get('state') not in {None,'draft','signing','signed'}:
+        raise HTTPException(409,'Phiếu mẫu đã hủy; không có bản PDF.')
     if obj.template_id:
         return RedirectResponse(drive_bundle.pdf_link(db,user,obj),status_code=303)
     try:
@@ -213,7 +213,10 @@ def listing(q: str = Query('', max_length=100), check_type: CheckType | None = N
                              QCJob.last_error.label('sync_error'),QCJob.attempts.label('sync_attempts'),
                              User.name.label('staff_name'), QualityCheck.image_url.label('evidence'),
                              func.json_contains_path(QualityCheck.source, 'one', '$.qc_evidence_task').label('legacy_pending'),
-                             QualityCheck.source[drive_bundle.JOB]['pending'].as_boolean().label('bundle_pending'))
+                             QualityCheck.source[drive_bundle.JOB]['pending'].as_boolean().label('bundle_pending'),
+                             func.json_extract(QualityCheck.form_data,'$.production_sample_v1.state').label('sample_state'),
+                             func.json_keys(QualityCheck.form_data,'$.production_sample_v1.signatures').label('sample_signed'),
+                             func.json_extract(QualityCheck.form_data,'$.template.mapping.signatures[*].role').label('sample_roles'))
                       .outerjoin(User, User.id == QualityCheck.staff_id).outerjoin(QCJob,QCJob.qc_id==QualityCheck.id).where(*conditions)
                       .order_by(QualityCheck.checked_at.desc(), QualityCheck.id.desc()).offset((page-1)*size).limit(size)).mappings().all()
     items = [dict(row) for row in rows]
@@ -224,10 +227,21 @@ def listing(q: str = Query('', max_length=100), check_type: CheckType | None = N
         item['evidence_pending'] = bool(legacy_pending or bundle_pending)
         if item['sync_status']:
             item['evidence_pending']=item['sync_status']!='COMPLETED'
+        item['signatures_missing'] = pending_signers(item.pop('sample_state'),item.pop('sample_signed'),item.pop('sample_roles'))
         item['staff_name'] = item['staff_name'] or 'Chưa xác định'
         if item['quantity'] is not None:
             item['quantity'] = format(item['quantity'], '.8f')
     return {'items': items, 'total': total, 'page': page, 'size': size}
+
+
+def pending_signers(state, signed, roles):
+    """Roles that still need to sign a multi-signer production sample (from list-query JSON columns)."""
+    import json as _json
+    load=lambda value:_json.loads(value) if isinstance(value,(str,bytes)) else value
+    if load(state) not in {'draft','signing'}:return []
+    required=load(roles) or []
+    if len(required)<2:required=['technical','qc']
+    return [role for role in required if role not in (load(signed) or [])]
 
 
 @router.get('/api/qc/{identifier}')

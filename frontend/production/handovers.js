@@ -22,6 +22,7 @@
   }
   function controls() {
     for(const id of ['sign','clear','cancel','reload','balances'])$(id).disabled=busy;
+    $('sign').disabled=busy||(signerField?!signerField.valid():false);
     $('signing').hidden=!current||!editing&&!['draft','awaiting_receipt'].includes(current.state);$('editing').hidden=!editing;$('signAtWrap').hidden=editing;
     $('editBtn').hidden=!current||editing||!['awaiting_receipt','received'].includes(current.state);$('editReceivedLabel').hidden=!current||current.state!=='received';
     $('cancel').hidden=!current||current.state!=='draft';
@@ -33,7 +34,7 @@
   function localTime(v){if(!v)return '';const d=new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(String(v))?v:String(v).replace(' ','T'));return isNaN(d)?String(v):d.toLocaleString('vi-VN');}
   function savedProof(target,proof,at,label) {
     target.replaceChildren();if(!proof){target.append(node('p','Chưa ký'));return;}
-    const c=node('canvas');c.width=900;c.height=240;target.append(c,node('p',proof.name+' · '+(proof.email||'')),node('p',(label||'Giờ')+': '+localTime(at)),node('small','Chữ ký tạo lúc '+localTime(proof.signed_at)));draw(c,proof.signature);
+    const c=node('canvas');c.width=900;c.height=240;target.append(c,node('p',(proof.signer_name||proof.name)+(proof.email?' · '+proof.email:'')),node('p',(label||'Giờ')+': '+localTime(at)),node('small','Chữ ký tạo lúc '+localTime(proof.signed_at)));draw(c,proof.signature);
   }
   async function search() {
     const data=await api('handovers?'+new URLSearchParams({q:$('q').value,state:$('state').value,page,size:25}));total=data.total;$('rows').replaceChildren();
@@ -53,22 +54,25 @@
   $('signature').onpointerdown=e=>{if(busy||strokes.length>=100)return;e.preventDefault();$('signature').setPointerCapture(e.pointerId);active=[point(e)];strokes.push(active);proofPayload=null;};
   $('signature').onpointermove=e=>{if(active&&!busy&&active.length<3000&&strokes.reduce((n,s)=>n+s.length,0)<15000){active.push(point(e));draw($('signature'),strokes);}};
   $('signature').onpointerup=$('signature').onpointercancel=()=>active=null;
+  var signerField=window.SignerName.field({onChange:()=>{proofPayload=null;controls();}});$('signature').before(signerField.label);
   $('clear').onclick=()=>{if(busy)return;strokes=[];active=null;proofPayload=null;draw($('signature'),strokes);};
   const localValue=v=>{if(!v)return '';const d=new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(String(v))?v:String(v).replace(' ','T')),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;};
   $('editBtn').onclick=()=>{editing=true;strokes=[];proofPayload=null;draw($('signature'),strokes);$('editIssued').value=localValue(current.issued_at);$('editReceived').value=localValue(current.received_at);$('editNote').value=current.snapshot.note||'';$('signRole').textContent='Ký xác nhận sửa phiếu';controls();};
   $('sign').onclick=()=>guard(async()=>{
     if(editing){
       if(!strokes.some(s=>s.length>=2&&s.some(p=>p[0]!==s[0][0]||p[1]!==s[0][1])))throw Error('Hãy ký xác nhận; chữ ký không được chỉ có một điểm.');
+      if(!signerField.valid())throw Error(window.SignerName.MESSAGE);
       let mode;if(confirm('Lưu thêm BẢN MỚI (giữ lịch sử bản cũ trên phiếu)?\nBấm OK = lưu thêm bản mới; Hủy = chọn ghi đè.'))mode='revision';else if(confirm('GHI ĐÈ lên bản hiện tại (không giữ lịch sử trên phiếu)?'))mode='overwrite';else return;
-      const base={version:current.version,role:'edit',signature:strokes},proof=await api('handovers/'+encodeURIComponent(current.id)+'/confirm-signature',{method:'POST',body:JSON.stringify(base)});
+      const base={version:current.version,role:'edit',signature:strokes,signer_name:signerField.value()},proof=await api('handovers/'+encodeURIComponent(current.id)+'/confirm-signature',{method:'POST',body:JSON.stringify(base)});
       const body={...base,confirmation:proof.confirmation,mode,issued_at:$('editIssued').value||null,received_at:current.state==='received'?($('editReceived').value||null):null,note:$('editNote').value};
-      const result=await write('handovers/'+encodeURIComponent(current.id)+'/edit',body);await open(result.id);await search();return;
+      const result=await write('handovers/'+encodeURIComponent(current.id)+'/edit',body);window.SignerName.remember(base.signer_name);await open(result.id);await search();return;
     }
     if(!strokes.some(s=>s.length>=2&&s.some(p=>p[0]!==s[0][0]||p[1]!==s[0][1])))throw Error('Hãy ký xác nhận; chữ ký không được chỉ có một điểm.');
-    const role=current.state==='draft'?'issue':'receipt',payload={version:current.version,role,signature:strokes};
+    if(!signerField.valid())throw Error(window.SignerName.MESSAGE);
+    const role=current.state==='draft'?'issue':'receipt',payload={version:current.version,role,signature:strokes,signer_name:signerField.value()};
     const fingerprint=JSON.stringify([current.id,payload]);
     if(!proofPayload||fingerprint!==proofFingerprint){const proof=await api('handovers/'+encodeURIComponent(current.id)+'/confirm-signature',{method:'POST',body:JSON.stringify(payload)});proofPayload={...payload,confirmation:proof.confirmation};proofFingerprint=fingerprint;}
-    if(!$('signAt').value)throw Error('Chọn giờ '+(role==='issue'?'cấp':'nhận')+'.');const result=await write('handovers/'+encodeURIComponent(current.id)+'/sign',{...proofPayload,at:$('signAt').value});await open(result.id);
+    if(!$('signAt').value)throw Error('Chọn giờ '+(role==='issue'?'cấp':'nhận')+'.');const result=await write('handovers/'+encodeURIComponent(current.id)+'/sign',{...proofPayload,at:$('signAt').value});window.SignerName.remember(payload.signer_name);await open(result.id);
   });
   $('cancel').onclick=()=>guard(async()=>{if(!confirm('Hủy phiếu nháp? Phần giữ trở lại trạng thái chưa lập phiếu.'))return;const result=await write('handovers/'+encodeURIComponent(current.id)+'/cancel',{version:current.version});await open(result.id);});
   $('reload').onclick=()=>guard(()=>open(current.id));

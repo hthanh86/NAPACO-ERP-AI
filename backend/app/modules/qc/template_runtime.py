@@ -190,7 +190,7 @@ def filled(db, user, data, qc_id, lsx, existing=None):
     if entered.source_hash != definition['source_hash'] or entered.mapping_hash != definition['mapping_hash']:
         raise HTTPException(409, 'Template/mapping đã khác bản đang nhập. Hãy chọn lại template.')
     if not entered._signer:
-        raise HTTPException(403, 'Chưa có xác nhận chữ ký hợp lệ từ phiên Google hiện tại.')
+        raise HTTPException(403, 'Chưa có xác nhận chữ ký hợp lệ từ phiên đăng nhập hiện tại.')
     from app.modules.qc.signing import context_hash
     if entered._signer.get('context_hash')!=context_hash(values):
         raise HTTPException(409,'Thông tin NVL/PO đã thay đổi sau khi xác nhận. Hãy tải lại và xác nhận nội dung trước khi lưu.')
@@ -204,7 +204,7 @@ def filled(db, user, data, qc_id, lsx, existing=None):
         raise HTTPException(422, 'Kết luận phải khớp đánh giá các tiêu chí áp dụng.')
     values.update(qc_id=qc_id, check_type=data.check_type, checked_at=serialized(data.checked_at),
                   quantity=serialized(data.quantity), staff_name=user.name,qc_note=data.note,
-                  conclusion='Đạt' if conclusion=='PASS' else 'Không đạt',signer_name=user.name,signed_at=entered._signer['signed_at'])
+                  conclusion='Đạt' if conclusion=='PASS' else 'Không đạt',signer_name=entered._signer.get('signer_name') or user.name,signed_at=entered._signer['signed_at'])
     values.update(mapping.assessment_summary(normalized))
     auto = {field['id']:str(values.get(field['source'], '')) for field in fields if field['kind'] == 'ERP'}
     missing = [field['name'] for field in fields if field['kind'] == 'ERP' and field['required'] and not auto[field['id']]]

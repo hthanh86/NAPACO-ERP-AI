@@ -75,6 +75,7 @@ class MappedFormInput(BaseModel):
     signature: list[Stroke] = Field(default_factory=list, max_length=100)
     confirmation: str | None = Field(default=None, max_length=4096)
     reuse_signature: bool = False
+    signer_name: str = Field(default='', max_length=80)
     _signer: dict | None = PrivateAttr(default=None)
 
     @field_validator('signature')

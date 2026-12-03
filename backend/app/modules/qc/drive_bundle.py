@@ -166,6 +166,15 @@ def upload_pdf(token, identifier, content):
     http('PATCH', url, token, content=content, headers={'Content-Type':'application/pdf'})
 
 
+def missing_signers(obj):
+    """Roles still to sign on a multi-signer production sample; [] when complete or not a sample."""
+    sample=(obj.form_data or {}).get('production_sample_v1')
+    if not sample or sample.get('state') not in {'draft','signing'}:return []
+    from app.modules.qc import mapping
+    required=mapping.required_signers(obj.form_data['template']['mapping'])
+    return [role for role in required if role not in (sample.get('signatures') or {})]
+
+
 @measure('drive.prepare_bundle')
 def prepare(db, user, identifier, progress=None):
     obj = locked(db, identifier)
@@ -189,12 +198,19 @@ def prepare(db, user, identifier, progress=None):
             in_scope(db, token, parent or '', writable=True)
             with measure('drive.create_qc_folder'):
                 call(token, method='POST', body={'id':obj.drive_folder_id,'name':obj.id,'mimeType':FOLDER,'parents':[parent]}, fields='id')
+        elif existing.get('trashed') and existing.get('mimeType') == FOLDER:
+            # Folder was moved to Drive trash: restore it (same as PDFs) so evidence stays in one place.
+            call(token, '/' + obj.drive_folder_id, method='PATCH', body={'trashed':False}, fields='id')
         in_scope(db, token, obj.drive_folder_id, writable=True)
         job.pop('parent', None)
         if not obj.form_data:
             job.update(pending=False,error='',step='evidence' if set(job.get('expected_uploads',[]))-set(job.get('completed_uploads',[])) else 'complete')
             obj.source={**(obj.source or {}),JOB:job};db.commit()
             return obj  # Historical records without a form can receive evidence; no fabricated PDF.
+        # Multi-signer sample not fully signed: a draft PDF is exported; re-sync after the rest sign.
+        waiting=missing_signers(obj)
+        if waiting:job['awaiting_signatures']=waiting
+        else:job.pop('awaiting_signatures',None)
         if not job.get('pdf_id'):
             job['pdf_id'] = generated_id(token)
         obj.source = {**(obj.source or {}), JOB:dict(job)}

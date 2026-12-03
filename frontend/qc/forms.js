@@ -37,6 +37,7 @@
     $('evidenceFiles').disabled=working||!!record&&!canAppend;
     $('saveEvidence').hidden=!canAppend;
     $('evidenceStatus').textContent=record?.sync?record.sync.status+' · '+record.sync.step+' · '+(record.sync.error||''):record?(record.evidence_pending?'Hồ sơ chưa hoàn tất · '+(record.evidence_step||'đang chờ')+' · '+(record.evidence_error||''):'Hồ sơ đã hoàn tất các file được đăng ký.') : '';
+    if(record?.signatures_missing?.length)$('evidenceStatus').textContent+=' · ⚠ Chưa đủ chữ ký ('+record.signatures_missing.map(role=>({technical:'Kỹ thuật',production_lead:'Tổ trưởng sản xuất',qc:'QC'})[role]||role).join(', ')+')';
     if(record?.sync?.metrics?.skipped_evidence?.length)$('evidenceStatus').textContent+=' · Đã bỏ qua '+record.sync.metrics.skipped_evidence.length+' bằng chứng không còn file.';
   }
   function editForm(){

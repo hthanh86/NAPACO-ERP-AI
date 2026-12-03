@@ -191,7 +191,8 @@ def retry(identifier:str,user=Depends(current_user),db=Depends(get_db)):
     if not row:raise HTTPException(409,'Phiếu cũ chưa có job nền. Dùng chức năng bổ sung bằng chứng để tiếp nhận.')
     if row.status not in {'FAILED','PENDING','COMPLETED'}:raise HTTPException(409,'Worker đang xử lý; hãy chờ hoàn tất trước khi đồng bộ lại.')
     if row.revision!=mapping.digest(obj.form_data):
-        repair_json_revision(db,user,obj,row)
+        if (obj.form_data or {}).get('production_sample_v1'):row.revision=mapping.digest(obj.form_data)  # new signatures since the job was queued
+        else:repair_json_revision(db,user,obj,row)
     credential=db.get(GoogleCredential,row.owner_id)
     if not credential or credential.subject!=row.google_subject:raise HTTPException(403,'Kết nối lại đúng tài khoản Google của chủ job trước khi thử lại.')
     if row.status=='COMPLETED':

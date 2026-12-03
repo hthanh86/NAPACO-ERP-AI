@@ -134,7 +134,7 @@
     quantity.oninput=()=>reflectERP('quantity',quantity.value);
     reflectConclusion();reflectERP('qc_note',qcNote.value);reflectERP('quantity',quantity.value);
     modal.append(el('p','Chữ ký xác nhận nội bộ · không phải chữ ký số có chứng thư số'));
-    const canvas=el('canvas');canvas.width=900;canvas.height=240;canvas.className='qc-signature';canvas.setAttribute('aria-label','Vùng ký xác nhận QC');modal.append(canvas);
+    const canvas=el('canvas');canvas.width=900;canvas.height=240;canvas.className='qc-signature';canvas.setAttribute('aria-label','Vùng ký xác nhận QC');const signerField=window.SignerName.field({value:draft?.signer_name||record?.form_data.signer?.signer_name||(readonly?record?.form_data.signer?.name:'')||'',onChange:()=>{if(typeof apply!=='undefined'&&apply)apply.disabled=!signerField.valid();}});signerField.input.disabled=readonly;modal.append(signerField.label,canvas);
     const pen=canvas.getContext('2d');let strokes=structuredClone(draft?.signature||[]),currentStroke=null;
     function draw(){pen.clearRect(0,0,900,240);pen.strokeStyle='#183a68';pen.lineWidth=2.5;pen.lineCap='round';for(const stroke of strokes){pen.beginPath();stroke.forEach(([x,y],index)=>pen[index?'lineTo':'moveTo'](x*900,y*240));pen.stroke();}}
     function invalidateSignature(){if(!readonly){strokes=[];draw();}}
@@ -143,10 +143,11 @@
     canvas.onpointermove=event=>{if(currentStroke&&strokes.reduce((n,s)=>n+s.length,0)<15000){currentStroke.push(point(event));draw();}};
     canvas.onpointerup=canvas.onpointercancel=()=>{currentStroke=null;};draw();
     const signer=record?.form_data.signer;
-    modal.append(el('p',readonly&&signer?'Người ký: '+signer.name+' · '+(signer.email||'')+' · '+signer.signed_at:'Ký bằng phiên Google hiện tại: '+(window.NAPACO_USER?.email||'Cần kết nối Google.')));
+    modal.append(el('p',readonly&&signer?'Người ký: '+(signer.signer_name||signer.name)+' · '+signer.signed_at:'Ký bằng tên người ký nhập ở trên (chữ ký nội bộ, không cần tài khoản Google).'));
     if(!readonly){const clear=el('button','Xóa và ký lại');clear.type='button';clear.onclick=invalidateSignature;modal.append(clear);}
     const error=el('p');error.className='error';modal.append(error);
-    if(!readonly){const apply=el('button','Áp dụng kết quả');apply.type='button';apply.onclick=async()=>{
+    var apply=null;
+    if(!readonly){apply=el('button','Áp dụng kết quả');apply.type='button';apply.disabled=!signerField.valid();apply.onclick=async()=>{
       try{
         if(!quantity.reportValidity())throw Error('Hãy nhập số lượng kiểm tra là số nguyên dương.');
         $('quantity').value=quantity.value;
@@ -161,15 +162,16 @@
         if(!evaluations.some(value=>value==='PASS'||value==='FAIL'))throw Error('Cần ít nhất một tiêu chí Đạt hoặc Không đạt để kết luận.');
         const expected=evaluations.includes('FAIL')?'FAIL':'PASS';
         if(conclusion.value!==expected)throw Error('Kết luận phải khớp đánh giá các tiêu chí áp dụng.');
+        if(!signerField.valid())throw Error(window.SignerName.MESSAGE);
         if(!strokes.some(stroke=>stroke.length>=2&&new Set(stroke.map(p=>p.join(','))).size>=2))throw Error('Hãy ký xác nhận trước khi áp dụng.');
         if(!entry.mapping.signature_cell)throw Error('Quản lý cần phê duyệt vùng chữ ký của template trước.');
-        const next={template_id:entry.id,source_hash:entry.source_hash,mapping_hash:entry.mapping_hash,answers,conclusion:conclusion.value,signature:strokes,
+        const next={template_id:entry.id,source_hash:entry.source_hash,mapping_hash:entry.mapping_hash,answers,conclusion:conclusion.value,signature:strokes,signer_name:signerField.value(),
           reuse_signature:!!record&&JSON.stringify(strokes)===JSON.stringify(record.form_data.input.signature)};
         const payload={...Object.fromEntries(new FormData($('qcForm'))),note:qcNote.value,form:null,mapped_form:next,result:expected==='PASS'?'OK':'NG'};
         const currentEpoch=epoch;loading=true;apply.disabled=true;
         const confirmed=await api('/api/qc/signatures/confirm'+(record?'?qc_id='+encodeURIComponent(record.id):''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         if(currentEpoch!==epoch)return;
-        draft={...next,confirmation:confirmed.confirmation};
+        draft={...next,confirmation:confirmed.confirmation};window.SignerName.remember(next.signer_name);
         $('note').value=qcNote.value;
         $('result').value=expected==='PASS'?'OK':'NG';mode();modal.close();
       }catch(reason){error.textContent=reason.message;}finally{loading=false;apply.disabled=false;mode();}
@@ -180,7 +182,7 @@
     async init(){
       await legacy.init();$('openMappedForm').onclick=edit;$('findMappedTemplates').onclick=refresh;
       $('resignMapped').textContent='Sửa nội dung';
-      $('resignMapped').onclick=()=>{if(!canEditRecord)return;recordReadonly=false;if(draft){if(record?.form_data.signer?.user_id!==window.NAPACO_USER?.id)draft.signature=[];draft.confirmation=null;}edit();};
+      $('resignMapped').onclick=()=>{if(!canEditRecord)return;recordReadonly=false;if(draft){if(record?.form_data.signer?.user_id!==window.NAPACO_USER?.id||!record?.form_data.signer?.signer_name)draft.signature=[];draft.confirmation=null;}edit();};
       $('mappedTemplate').onchange=async()=>{
         const id=$('mappedTemplate').value;entry=draft=null;legacy.reset();mode();if(!id)return;
         const current=++epoch;loading=true;mode();
@@ -204,6 +206,7 @@
     async prepare(){
       if(!entry||draft?.confirmation)return;
       if(!draft?.signature?.some(stroke=>stroke.length>=2))throw Error('Hãy nhập kết quả và ký xác nhận lần đầu trước khi lưu.');
+      if(!window.SignerName.valid(window.SignerName.clean(draft.signer_name)))throw Error(window.SignerName.MESSAGE);
       draft={...draft,template_id:entry.id,source_hash:entry.source_hash,mapping_hash:entry.mapping_hash,
         reuse_signature:!!record&&JSON.stringify(draft.signature)===JSON.stringify(record.form_data.input.signature)};
       const current=epoch;loading=true;mode();
@@ -211,7 +214,7 @@
         const payload={...Object.fromEntries(new FormData($('qcForm'))),form:null,mapped_form:draft};
         const confirmed=await api('/api/qc/signatures/confirm'+(record?'?qc_id='+encodeURIComponent(record.id):''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         if(current!==epoch)throw Error('Đối tượng QC đã thay đổi trong khi xác nhận.');
-        draft={...draft,confirmation:confirmed.confirmation};
+        draft={...draft,confirmation:confirmed.confirmation};window.SignerName.remember(draft.signer_name);
       }finally{loading=false;mode();}
     },
     files(){return legacy.files();},

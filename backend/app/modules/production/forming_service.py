@@ -41,10 +41,26 @@ def episode_choices(db,run_id,machine_id):
     return {'items':items,'has_more':len(rows)>100}
 
 
+def closed_log_assignment(db,run_id,machine_id,edit_id):
+    """Assignment ended by the diary being edited (action 'close'); None if it does not apply."""
+    log=db.get(FormingLog,edit_id)
+    if not log or log.production_order_id!=run_id or ((log.shift_snapshot or {}).get('forming_entry_v1') or {}).get('episode_action')!='close':return None
+    row=db.get(release.Assignment,log.assignment_id) if log.assignment_id else None
+    if not row or row.run_id!=run_id or row.stage!='forming' or row.machine_id!=machine_id or row.ended_at is None:return None
+    return row
+
+
+def continue_blocked(db,run_id,machine_id):
+    other=release.forming_machine_busy(db,machine_id,run_id)
+    return 'Máy định hình đang chạy LSX khác ('+str(other)+'); không đổi sang "Tiếp tục" được.' if other else ''
+
+
 def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=None,journal_id=None):
     current=machine(db,machine_id);run=runs.run_lock(db,run_id,readonly=True);release.require_released(run)
     if run.status==runs.ENDED:fail('LSX đã kết thúc chỉ xem lịch sử.',409)
     assigned=release.assignment(db,run_id,'forming')
+    reopened=False
+    if not assigned and edit_id:assigned=closed_log_assignment(db,run_id,machine_id,edit_id);reopened=bool(assigned)
     if not assigned or assigned.machine_id!=machine_id or run.machine_id!=machine_id:fail('LSX không còn gán cho máy đã chọn.',409)
     latest=db.execute(select(FormingLog.id,FormingLog.shift_end).where(FormingLog.production_order_id==run_id)
         .order_by(FormingLog.shift_end.desc(),FormingLog.id.desc()).limit(1)).first()
@@ -116,12 +132,20 @@ def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=Non
             'remaining_qty':i.planned_qty-i.completed_qty} for i in items],
         'sources':material['sources'],'lots':material['lots'],'source_hash':source_hash(material),
         'source_cutoff':cutoff.replace(tzinfo=runs.ZONE),'previous_end':material['previous_end'],
-        'latest_log_id':latest.id if latest else None,'journal':runs.shift_detail(db,edit_id) if previous else None}
+        'continue_blocked':continue_blocked(db,run_id,machine_id) if reopened else '','latest_log_id':latest.id if latest else None,'journal':runs.shift_detail(db,edit_id) if previous else None}
 
 
 def save(db,user,run_id,data,edit_id=None):
     current=machine(db,data.machine_id);run=runs.run_lock(db,run_id,data.run_version)
     assigned=release.assignment(db,run_id,'forming')
+    reopen=False
+    if not assigned and edit_id:
+        assigned=closed_log_assignment(db,run_id,data.machine_id,edit_id)
+        if assigned:
+            if data.episode_action=='continue':
+                blocked=continue_blocked(db,run_id,data.machine_id)
+                if blocked:fail(blocked,409)
+            reopen=True;assigned.ended_at=None
     if not assigned or assigned.id!=data.assignment_id or assigned.machine_id!=data.machine_id or run.machine_id!=data.machine_id:
         fail('Phân công đã thay đổi; nạp lại đúng LSX/máy.',409)
     selected={reference.qc_id:reference.version for reference in data.qc_evidence}
@@ -167,8 +191,13 @@ def save(db,user,run_id,data,edit_id=None):
         if not previous or previous.production_order_id!=run_id or not ((previous.shift_snapshot or {}).get(samples.SAMPLE) or (previous.shift_snapshot or {}).get('forming_entry_v1')):
             fail('Chưa hỗ trợ hồi tố/sửa nhật ký lịch sử thiếu phiếu mẫu căn cứ.',409)
         if previous.setup_id!=data.setup_id:fail('Không đổi đợt chạy của nhật ký khi sửa.',409)
-        old_action=(previous.shift_snapshot.get('forming_entry_v1') or {}).get('episode_action','continue')
-        if old_action!=data.episode_action:fail('Không đổi hành động đóng/tiếp tục đợt khi sửa nhật ký.',409)
+    if reopen:
+        # Diary being edited closed the episode itself: reopen inside this transaction; close again below if still 'close'.
+        if not setup or not episode.get('closed_at') or episode.get('closed_reason')=='new_setup':fail('Đợt chạy đã bị đóng bởi thao tác khác; không mở lại được.',409)
+        if samples.stamp(episode['valid_until'])<=release.now() or samples.fingerprint(db,run,setup)!=episode['fingerprint']:
+            fail('Đợt chạy đã hết hạn hoặc kế hoạch đã đổi; không mở lại được.',409)
+        episode={**episode,'closed_at':None,'closed_by':None,'closed_reason':None}
+        setup.source={**setup.source,samples.EPISODE:episode}
     if not setup:
         setup=ensure_evidence_episode(db,user,run,current.id,start=runs.local(data.start))
         episode=samples.info(setup)
@@ -203,7 +232,7 @@ def save(db,user,run_id,data,edit_id=None):
     audit(db,user,'FORMING_ENTRY_EDIT' if edit_id else 'FORMING_ENTRY_CREATE',log.id,
         {'run_id':run_id,'machine_id':current.id,'qc_id':data.sample_qc_id,'qc_evidence_ids':sorted(identifiers),
          'episode_action':data.episode_action,'edit_reason':data.edit_reason})
-    if data.episode_action=='close' and not edit_id:
+    if data.episode_action=='close':
         # Rời máy: gỡ phân công hiện hành (cùng giao dịch). LSX chỉ hiện lại ở máy khi được sắp lịch chạy tiếp.
         assigned.ended_at=release.now()
     db.flush()

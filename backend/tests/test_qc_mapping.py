@@ -53,8 +53,6 @@ def stage(admin, monkeypatch, reviewed=True):
     from app.modules.qc import signing
     secret=Fernet(Fernet.generate_key())
     monkeypatch.setattr(signing,'cipher',lambda:secret)
-    monkeypatch.setattr(signing,'identity',lambda request,db,user:{'user_id':user.id,'name':user.name,
-        'email':user.email,'google_subject':'test-subject','session':'test-session'})
     # The new policy permits exactly one effective common template. Isolate
     # pre-existing local templates inside the rollback-only test transaction.
     from app.main import app
@@ -112,7 +110,7 @@ def qc_payload(row, selection, assessment='PASS'):
             'template_id':row['id'],'source_hash':row['source_hash'],
             'mapping_hash':mapping.digest(row['mapping']),
             'answers':[{'id':'width','actual':'501','assessment':assessment},
-                       {'id':'look','actual':'Sạch','assessment':assessment}], 'conclusion':assessment}}
+                       {'id':'look','actual':'Sạch','assessment':assessment}], 'conclusion':assessment,'signer_name':'Nguyễn Văn A'}}
 
 
 def test_suggestion_never_reviews_and_keeps_standards():

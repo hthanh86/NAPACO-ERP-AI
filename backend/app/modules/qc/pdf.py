@@ -45,7 +45,7 @@ def render_pdf(obj):
         return Paragraph(escape(str(value or '')).replace('\n','<br/>'), style)
     output = BytesIO()
     doc = SimpleDocTemplate(output, pagesize=landscape(A4), leftMargin=28, rightMargin=28,
-                            topMargin=28, bottomMargin=30, title=form_id, author=signer['name'])
+                            topMargin=28, bottomMargin=30, title=form_id, author=signer.get('signer_name') or signer['name'])
     context = data['context']
     story = [p('NAPACO ERP - PHIẾU KIỂM TRA CHẤT LƯỢNG', heading), p(form_id+' | Phiếu QC: '+obj.id),
              p(snapshot['name']+' | '+snapshot['code']+' | Phiên bản '+str(snapshot['version'])),
@@ -67,8 +67,8 @@ def render_pdf(obj):
     story.extend([table, Spacer(1,12), p('Kết luận: '+entered['conclusion']), p('Ghi chú: '+entered['note']),
                   p(snapshot.get('applicability_note','')), Spacer(1,8)])
     story.append(KeepTogether([p('NGƯỜI KIỂM TRA XÁC NHẬN'), Signature(entered['signature']),
-        p(signer['name']+' | Mã người dùng: '+signer['user_id']), p('Thời điểm ký (UTC): '+signer['signed_at']),
-        p('Chữ ký xác nhận nội bộ được ghi nhận từ tài khoản ERP; không phải chữ ký số chứng thư.')]))
+        p((signer.get('signer_name') or signer['name'])+(' | Tài khoản: '+signer['name'] if signer.get('signer_name') else '')+' | Mã người dùng: '+signer['user_id']), p('Thời điểm ký (UTC): '+signer['signed_at']),
+        p('Chữ ký xác nhận nội bộ được ghi nhận từ phiên đăng nhập ERP và tên người ký; không phải chữ ký số chứng thư.')]))
     def footer(canvas, document):
         canvas.setFont('QC', 8)
         canvas.drawString(28,16,form_id+' | '+snapshot['code'])

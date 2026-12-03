@@ -17,19 +17,27 @@ from test_qc_mapping import stage,release,nvl,qc_payload,create,sheet,fields
 pytestmark=pytest.mark.usefixtures('qc_drive')
 
 
-def test_signature_identity_requires_google_session_proof(monkeypatch):
-    secret=Fernet(Fernet.generate_key());monkeypatch.setattr(signing,'cipher',lambda:secret)
+def test_signature_identity_requires_signer_name_and_binds_session():
     user=SimpleNamespace(id='u',name='QC',email='qc@example.test')
-    credential=SimpleNamespace(subject='google-subject')
-    db=SimpleNamespace(get=lambda model,key:credential)
-    cookies={'napaco_session':'session-test'}
-    request=SimpleNamespace(cookies=cookies)
-    with pytest.raises(HTTPException):signing.identity(request,db,user)
-    cookies['napaco_google_proof']=secret.encrypt(json.dumps({'user':'u','subject':'google-subject',
-        'session':token_hash('session-test')}).encode()).decode()
-    assert signing.identity(request,db,user)['user_id']=='u'
-    cookies['napaco_session']='another-session'
-    with pytest.raises(HTTPException):signing.identity(request,db,user)
+    request=SimpleNamespace(cookies={'napaco_session':'session-test'})
+    for bad in [None,'','   ','A','x'*81,'Tên\x07lạ']:
+        with pytest.raises(HTTPException) as e:signing.identity(request,None,user,bad)
+        assert e.value.status_code==422
+    actor=signing.identity(request,None,user,'  Nguyễn   Văn  A ')
+    assert actor['user_id']=='u' and actor['signer_name']=='Nguyễn Văn A' and actor['session']==token_hash('session-test')
+    assert signing.same_signer('nguyễn văn a ','NGUYỄN  VĂN A') and not signing.same_signer('A B','A C')
+
+
+def test_confirmation_token_is_bound_to_signer_name(clients,monkeypatch):
+    admin,_,conn=clients;row,_,_=stage(admin,monkeypatch);data=qc_payload(row,nvl(conn))
+    data['mapped_form']['signature']=[[[.1,.1],[.8,.7]]]
+    blank=deepcopy(data);blank['mapped_form']['signer_name']=''
+    assert admin.post('/api/qc/signatures/confirm',json=blank).status_code==422
+    confirmed=admin.post('/api/qc/signatures/confirm',json=data);assert confirmed.status_code==200,confirmed.text
+    assert confirmed.json()['signer_name']=='Nguyễn Văn A'
+    data['mapped_form']['confirmation']=confirmed.json()['confirmation']
+    data['mapped_form']['signer_name']='Người Khác'
+    assert admin.post('/api/qc',json=data).status_code==422
 
 
 def test_save_signature_view_and_edit_requires_new_confirmation(clients,monkeypatch):
@@ -177,14 +185,14 @@ def test_edit_reuses_own_strokes_and_reconfirms_latest_content(clients,monkeypat
     current=updated.json()['form_data']
     assert updated.json()['sync']['status']=='PENDING'
     assert current['input']['signature']==saved['form_data']['input']['signature']
-    assert current['signer']['method']=='google_oauth_internal_reconfirmed'
+    assert current['signer']['method']=='simple_name_reconfirmed'
     assert current['signer']['previous_content_hash']==saved['form_data']['signer']['content_hash']
     assert current['signer']['signature_origin_signed_at']==saved['form_data']['signer']['signed_at']
     assert current['signer']['content_hash']!=saved['form_data']['signer']['content_hash']
     assert current['context']['quantity']=='3' and current['context']['qc_note']==changed['note']
 
 
-@pytest.mark.parametrize('mismatch',['user_id','google_subject','signature'])
+@pytest.mark.parametrize('mismatch',['user_id','signer_name','signature'])
 def test_cannot_reuse_another_identity_or_different_strokes(clients,monkeypatch,mismatch):
     from app.modules.qc.models import QualityCheck
     from app.main import app

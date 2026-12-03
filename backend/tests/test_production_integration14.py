@@ -53,15 +53,11 @@ def test_http_diary_retry_does_not_duplicate_output_or_material(http14):
     assert result['count']==1 and result['items'][0]['good_qty']==8 and result['lots'][0]['consumed_kg']=='1.00000000'
 
 
-def test_http_handover_signature_requires_real_google_identity(http14,monkeypatch):
+def test_http_handover_signature_requires_signer_name(http14):
     c,client=http14;doc=draft(c,2)
-    # Undo only the test identity double for this endpoint check.
-    from app.modules.materials.inventory import handover_service
-    from app.modules.qc.signing import identity
-    monkeypatch.setattr(handover_service,'identity',identity)
     response=client.post('/api/production/materials/handovers/'+doc['id']+'/confirm-signature',json={
         'version':doc['version'],'role':'issue','signature':[[(.1,.2),(.8,.4)]]})
-    assert response.status_code==403,response.text
+    assert response.status_code==422,response.text
 
 
 def test_http_forming_respects_existing_permission_matrix(http14):

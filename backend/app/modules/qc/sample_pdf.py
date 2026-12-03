@@ -16,20 +16,25 @@ def append_confirmations(content,saved):
     sample=saved[SAMPLE]
     from app.modules.qc.mapping import required_signers
     roles=required_signers(saved['template']['mapping'])
-    if sample['state']!='signed' or set(sample['signatures'])!=set(roles):
-        raise HTTPException(409,'Chỉ xuất phiếu đủ các xác nhận theo template; phiếu hủy không được xuất.')
+    if sample['state'] not in {'draft','signing','signed'}:
+        raise HTTPException(409,'Phiếu mẫu đã hủy; không xuất PDF.')
+    waiting=[role for role in roles if role not in sample['signatures']]
     if 'QC-Sample' not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(TTFont('QC-Sample','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
     style=ParagraphStyle('SampleProof',fontName='QC-Sample',fontSize=10,leading=15,spaceAfter=6)
     def p(value):return Paragraph(escape(str(value or '')).replace('\n','<br/>'),style)
     context=saved['context'];output=BytesIO()
-    story=[p('XÁC NHẬN KIỂM MẪU — '+context['qc_id']),
+    labels={'technical':'KỸ THUẬT XÁC NHẬN','production_lead':'TỔ TRƯỞNG SẢN XUẤT XÁC NHẬN','qc':'QC XÁC NHẬN'}
+    story=[p('BẢN NHÁP — CHƯA ĐỦ CHỮ KÝ, CHƯA ĐƯỢC DUYỆT. Còn thiếu: '+', '.join(labels[role] for role in waiting)) if waiting else Spacer(1,0),
+        p('XÁC NHẬN KIỂM MẪU — '+context['qc_id']),
         p('LSX: '+context['production_order_id']+' · Máy: '+context['machine_id']),
         p('CTĐH: '+context['order_line_ids']),p('Đợt chạy: '+context['setup_id']),
         p('Kết luận: '+context['conclusion']+' · Quyết định: '+DECISIONS[sample['decision']]),
         p('Nội dung / phương án xử lý: '+context['qc_note']),Spacer(1,12)]
     for role in roles:
-        label={'technical':'KỸ THUẬT XÁC NHẬN','production_lead':'TỔ TRƯỞNG SẢN XUẤT XÁC NHẬN','qc':'QC XÁC NHẬN'}[role]
+        label=labels[role]
+        if role in waiting:
+            story.append(KeepTogether([p(label),p('CHƯA KÝ'),Spacer(1,12)]));continue
         entry=sample['signatures'][role];proof=entry['proof']
         story.append(KeepTogether([p(label),Signature(entry['strokes']),
             p(proof['name']+' · '+proof['email']),p('Ký lúc UTC: '+proof['signed_at']),

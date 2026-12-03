@@ -3,6 +3,7 @@
 Uses rollback-only local MySQL fixtures. Google identity/export are doubles;
 these cases cannot certify real Google OAuth or the rendered Drive PDF.
 """
+from copy import deepcopy
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -28,8 +29,6 @@ def sample_context(handover_context,monkeypatch):
     c.clock=clock
     secret=Fernet(Fernet.generate_key())
     monkeypatch.setattr(service,'cipher',lambda:secret)
-    monkeypatch.setattr(service,'identity',lambda request,db,user:{'user_id':user.id,'name':user.name,'email':user.email,
-        'session':request.session,'google_subject':'google:'+user.id})
     monkeypatch.setattr(jobs,'enqueue',lambda *args,**kwargs:None)
     source={'spreadsheet_id':c.key,'sheet_id':0,'sheet_title':'Mẫu','title':'Sample fixture',
         'row_count':8,'column_count':6,'grid':{'rowData':[]},'merges':[],'theme':{},'truncated':False}
@@ -62,9 +61,9 @@ def sample_draft(c,episode,assessment='PASS',decision='normal'):
         parent_folder_id='rollback-fake-folder'))
 
 
-def signed(c,doc,role):
+def signed(c,doc,role,name=None):
     user,request=(c.user,c.request) if role=='technical' else (c.receiver,c.receive_request)
-    data=SampleSign(version=doc['version'],role=role,signature=[[(.1,.2),(.4,.6),(.8,.3)]])
+    data=SampleSign(version=doc['version'],role=role,signature=[[(.1,.2),(.4,.6),(.8,.3)]],signer_name=name or ('Kỹ thuật A' if role=='technical' else 'QC B'))
     proof=service.confirm(c.db,user,request,doc['id'],data)
     return service.sign(c.db,user,request,doc['id'],data.model_copy(update={'confirmation':proof['confirmation']}))
 
@@ -112,13 +111,29 @@ def test_new_episode_and_expiry_require_new_sample(sample_context):
 
 def test_wrong_session_role_and_altered_strokes_cannot_replay_signature(sample_context):
     c=sample_context;episode=received_episode(c);doc=sample_draft(c,episode)
-    data=SampleSign(version=doc['version'],role='technical',signature=[[(.1,.2),(.8,.4)]])
+    data=SampleSign(version=doc['version'],role='technical',signature=[[(.1,.2),(.8,.4)]],signer_name='Kỹ thuật A')
     proof=service.confirm(c.db,c.user,c.request,doc['id'],data)
     data=data.model_copy(update={'confirmation':proof['confirmation']})
-    for changed,request in [(data,SimpleNamespace(session='another-session')),
+    for changed,request in [(data,SimpleNamespace(cookies={'napaco_session':'another-session'})),
             (data.model_copy(update={'role':'qc'}),c.request),
             (data.model_copy(update={'signature':[[(.2,.3),(.8,.4)]]}),c.request)]:
         with pytest.raises(HTTPException):service.sign(c.db,c.user,request,doc['id'],changed)
+
+
+def test_sample_positions_need_different_signer_names_and_name_required(sample_context):
+    c=sample_context;episode=received_episode(c);doc=sample_draft(c,episode)
+    obj=c.db.get(QualityCheck,doc['id']);value=deepcopy(obj.form_data)
+    value['template']['mapping']['signatures']=[{'role':'technical'},{'role':'qc'}];obj.form_data=value;c.db.flush()
+    doc=signed(c,doc,'technical',' kỹ  THUẬT a ')
+    with pytest.raises(HTTPException) as e:signed(c,doc,'qc','Kỹ thuật A')
+    assert e.value.status_code==409
+    blank=SampleSign(version=doc['version'],role='qc',signature=[[(.1,.2),(.8,.4)]])
+    with pytest.raises(HTTPException) as e:service.confirm(c.db,c.receiver,c.receive_request,doc['id'],blank)
+    assert e.value.status_code==422
+    proof=service.confirm(c.db,c.receiver,c.receive_request,doc['id'],blank.model_copy(update={'signer_name':'QC B'}))
+    with pytest.raises(HTTPException) as e:service.sign(c.db,c.receiver,c.receive_request,doc['id'],
+        blank.model_copy(update={'signer_name':'QC C','confirmation':proof['confirmation']}))
+    assert e.value.status_code==422
 
 
 def test_used_sample_is_immutable_and_cannot_be_cancelled(sample_context):
