@@ -77,6 +77,21 @@ def record(row, used=False):
         'source_checked_at', 'source_matches')}}
 
 
+def lock_drive_file(db, user, spreadsheet_id):
+    """Khoá chỉnh sửa file template trên Drive (best effort): lỗi chỉ trả cờ, không chặn duyệt."""
+    try:
+        from app.integrations.google.oauth import access_token
+        from app.modules.qc.drive_bundle import call
+        token = access_token(db, user)
+        call(token, '/' + sheets.spreadsheet_id(spreadsheet_id), method='PATCH', fields='id',
+             body={'contentRestrictions':[{'readOnly':True,'reason':'NAPACO ERP: template đã duyệt'}]})
+        return True, ''
+    except HTTPException as error:
+        return False, str(error.detail)[:200]
+    except Exception as error:
+        return False, 'Lỗi ' + type(error).__name__
+
+
 @router.get('/qc/templates')
 def page(user=Depends(manager)):
     return FileResponse(FRONTEND_ROOT / 'qc/templates.html')
@@ -234,14 +249,16 @@ def save_mapping(identifier: str, data: MappingSave, user=Depends(manager), db=D
     row.updated_at = row.source_checked_at = datetime.utcnow()
     row.approved_by, row.approved_at = user.id, row.updated_at
     row.status = 'ACTIVE'
+    locked, lock_reason = lock_drive_file(db, user, row.spreadsheet_id)
     db.add(Audit(user_id=user.id, action='QC_TEMPLATE_MAPPING_SAVE', entity_id=row.id,
                  details={'source_hash':row.source_hash,'mapping_hash':mapping.digest(validated)}))
     db.add(Audit(user_id=user.id, action='QC_TEMPLATE_APPROVE', entity_id=row.id,
-                 details={'source_hash':row.source_hash,'mapping_hash':mapping.digest(validated)}))
+                 details={'source_hash':row.source_hash,'mapping_hash':mapping.digest(validated),
+                          'drive_locked':locked,'drive_lock_reason':lock_reason}))
     db.add(Audit(user_id=user.id, action='QC_TEMPLATE_STATUS', entity_id=row.id, details={'status':'ACTIVE'}))
     with measure('qc.template.mysql.commit'):
         db.commit()
-    return {**record(row), 'mapping':row.field_mapping, 'snapshot':row.source_snapshot, 'sources':mapping.SOURCES}
+    return {**record(row), 'drive_locked':locked, 'drive_lock_reason':lock_reason, 'mapping':row.field_mapping, 'snapshot':row.source_snapshot, 'sources':mapping.SOURCES}
 
 
 @measure('qc.template.source.verify')
@@ -275,11 +292,13 @@ def approve(identifier: str, action: ReleaseAction, user=Depends(manager), db=De
     row.approved_by, row.approved_at = user.id, datetime.utcnow()
     row.updated_at = row.approved_at
     row.status = 'ACTIVE'
+    locked, lock_reason = lock_drive_file(db, user, row.spreadsheet_id)
     db.add(Audit(user_id=user.id, action='QC_TEMPLATE_APPROVE', entity_id=row.id,
-                 details={'source_hash':row.source_hash,'mapping_hash':mapping.digest(row.field_mapping)}))
+                 details={'source_hash':row.source_hash,'mapping_hash':mapping.digest(row.field_mapping),
+                          'drive_locked':locked,'drive_lock_reason':lock_reason}))
     db.add(Audit(user_id=user.id, action='QC_TEMPLATE_STATUS', entity_id=row.id, details={'status':'ACTIVE'}))
     db.commit()
-    return record(row)
+    return {**record(row), 'drive_locked':locked, 'drive_lock_reason':lock_reason}
 
 
 @router.post('/api/qc/templates/{identifier}/verify')

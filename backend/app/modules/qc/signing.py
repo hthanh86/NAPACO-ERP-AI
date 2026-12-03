@@ -37,6 +37,9 @@ def identity(request, db, user, signer_name):
 def content_hash(data):
     values = data.model_dump(mode='json', include={'check_type','object_type','object_id','checked_at','quantity','result','note','mapped_form'})
     values['mapped_form'].pop('confirmation', None)
+    # Tiêu chuẩn/phương pháp chỉ xem (server lấy từ template): không làm hồ sơ khác đi.
+    for answer in values['mapped_form'].get('answers') or []:
+        answer.pop('standard', None);answer.pop('method', None)
     values['mapped_form']['signer_name']=normalize_signer_name(data.mapped_form.signer_name)
     if not values['mapped_form'].get('reuse_signature'):values['mapped_form'].pop('reuse_signature',None)
     return digest(values)

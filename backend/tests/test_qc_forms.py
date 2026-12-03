@@ -122,6 +122,7 @@ def test_pdf_failure_preserves_qc_and_retry_reuses_folder(clients,monkeypatch):
         db.expire_all()
         persisted=db.get(QualityCheck,obj.id).source[drive_bundle.JOB]
         assert persisted['pending'] is False and persisted['pdf_revision']
+        assert len(persisted['pdf_sha256'])==64
         drive_bundle.prepare(db,user,obj.id)
         assert len(uploads)==2
 

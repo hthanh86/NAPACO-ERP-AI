@@ -126,6 +126,12 @@
       {method:action.method||'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expected_updated_at:row.updated_at,...action.body})});
     admin.update(data);await admin.refresh();return data;
   }
+  function driveLock(result){
+    const box=$('driveLockNotice');if(!box)return;box.className='drive-lock-notice';
+    if(!result||typeof result.drive_locked!=='boolean'){box.hidden=true;box.textContent='';return;}
+    box.hidden=false;box.classList.toggle('is-warning',!result.drive_locked);
+    box.textContent=result.drive_locked?'Đã khoá file trên Drive (chỉ xem).':'Chưa khoá được file trên Drive'+(result.drive_lock_reason?' ('+result.drive_lock_reason+')':'')+' — template vẫn dùng được nhưng nếu file bị sửa trên Drive, ERP sẽ tạm ngưng template.';
+  }
   $('suggestMapping').onclick=()=>admin.work(async()=>{
     const data=await refreshAfter({path:'suggest'});
     // Suggestions do not modify the registered template until explicitly saved.
@@ -147,7 +153,7 @@
   $('saveMapping').onclick=()=>{
     const body={fields:structuredClone(fields),source_hash:sourceHash,signatures:signatures.filter(s=>s.enabled).map(({role,cell,end_cell})=>({role,cell,end_cell:end_cell||null})),
       signature_cell:$('signatureCell').value.trim().toUpperCase()||null,signature_end_cell:$('signatureEndCell').value.trim().toUpperCase()||null};
-    admin.work(async()=>{await refreshAfter({path:'mapping',method:'PUT',body});await load();admin.message('Đã lưu, phê duyệt và kích hoạt template.');});
+    admin.work(async()=>{const result=await refreshAfter({path:'mapping',method:'PUT',body});await load();admin.message('Đã lưu, phê duyệt và kích hoạt template.');driveLock(result);});
   };
   function release(path,body={},text='Đã cập nhật template.'){
     if(dirty){admin.message('Hãy lưu mapping trước khi đổi trạng thái hoặc kiểm tra nguồn.');return;}
@@ -162,7 +168,7 @@
     await refreshAfter({path:'signature-location',body:{cell:$('signatureCell').value.trim().toUpperCase(),end_cell:$('signatureEndCell').value.trim().toUpperCase()||null}});
     await load();admin.message('Đã phê duyệt bổ sung vị trí chữ ký; mapping dữ liệu được giữ nguyên.');
   });
-  window.addEventListener('qc-template-selected',load);
+  window.addEventListener('qc-template-selected',()=>{const box=$('driveLockNotice');if(box){box.hidden=true;box.textContent='';}return load();});
   window.addEventListener('qc-template-work-finished',()=>{if(admin.selected())renderFields();});
   window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
 })();

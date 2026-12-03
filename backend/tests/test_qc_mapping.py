@@ -238,3 +238,102 @@ def test_criterion_notes_use_approved_snapshot_and_preserve_tolerance():
     assert mapping.validate(source,mapping.MappingInput(fields=explicit),'QC NVL')['fields'][2]['note_cell']=='E2'
     explicit[2]['note_cell']='B2'
     with pytest.raises(HTTPException):mapping.validate(source,mapping.MappingInput(fields=explicit),'QC NVL')
+
+
+def test_standard_and_method_are_read_only_from_template(clients,monkeypatch):
+    from app.modules.qc import signing
+    from app.modules.qc.schemas import QCInput
+    admin,_,conn=clients
+    row,_,_=stage(admin,monkeypatch);release(admin,row);selection=nvl(conn)
+    fields_by_id={f['id']:f for f in row['mapping']['fields']}
+    honest=qc_payload(row,selection)
+    forged=deepcopy(honest)
+    for answer in forged['mapped_form']['answers']:answer.update(standard='CLIENT STD',method='CLIENT METHOD')
+    # Forged read-only fields must not change the signed content hash.
+    for data in (honest,forged):data['mapped_form']['signature']=[[[.1,.1],[.8,.7]]]
+    assert signing.content_hash(QCInput(**honest))==signing.content_hash(QCInput(**forged))
+    created=create(admin,forged)
+    assert created.status_code==201,created.text
+    for answer in created.json()['form_data']['input']['answers']:
+        field=fields_by_id[answer['id']]
+        assert answer['standard']==field.get('standard','') and answer['method']==field.get('method','')
+        assert 'CLIENT' not in answer['standard']+answer['method']
+
+
+def lock_mocks(monkeypatch,fail):
+    from app.integrations.google import oauth
+    calls=[]
+    monkeypatch.setattr(oauth,'access_token',lambda db,user:'test-token')
+    def call(token,path='',method=None,body=None,**params):
+        calls.append((path,method,body))
+        if fail:raise HTTPException(403,'Google từ chối thao tác (HTTP 403).')
+        return {'id':path[1:]}
+    monkeypatch.setattr(drive_bundle,'call',call)
+    return calls
+
+
+def test_approve_locks_drive_file_best_effort(clients,monkeypatch):
+    admin,_,_=clients
+    calls=lock_mocks(monkeypatch,False)
+    row,_,_=stage(admin,monkeypatch)
+    assert row['drive_locked'] is True and row['status']=='ACTIVE'
+    path,method,body=calls[-1]
+    assert method=='PATCH' and body['contentRestrictions'][0]['readOnly'] is True
+    assert path=='/'+row['spreadsheet_id']
+
+
+def test_approve_still_succeeds_when_drive_lock_fails(clients,monkeypatch):
+    admin,_,conn=clients
+    lock_mocks(monkeypatch,True)
+    row,_,_=stage(admin,monkeypatch)
+    assert row['drive_locked'] is False and row['drive_lock_reason'] and row['status']=='ACTIVE' and row['approved_at']
+    from app.core.models import Audit
+    audits=conn.execute(select(Audit.details).where(Audit.entity_id==row['id'],Audit.action=='QC_TEMPLATE_APPROVE')).all()
+    assert audits and audits[-1][0]['drive_locked'] is False
+
+
+def aged(conn,row):
+    conn.execute(QCTemplate.__table__.update().where(QCTemplate.id==row['id']).values(SOURCE_CHECKED_AT=datetime(2020,1,1)))
+
+
+def test_entry_detects_drive_edit_and_deactivates(clients,monkeypatch):
+    from app.core.models import Audit
+    admin,_,conn=clients
+    row,_,source=stage(admin,monkeypatch);selection=nvl(conn);aged(conn,row)
+    source['grid']['rowData'][1]['values'][1]['formattedValue']='Edited on Drive'
+    response=admin.get('/api/qc/templates/'+row['id']+'/entry',params=selection)
+    assert response.status_code==409 and 'đã bị sửa trên Drive' in response.json()['detail'],response.text
+    detail=admin.get('/api/qc/templates/'+row['id']+'/mapping').json()
+    assert detail['status']=='INACTIVE' and detail['source_matches'] is False
+    assert conn.scalar(select(func.count()).select_from(Audit).where(Audit.entity_id==row['id'],Audit.action=='QC_TEMPLATE_SOURCE_CHANGED'))==1
+
+
+def test_entry_recheck_skips_on_drive_error_throttle_and_no_google(clients,monkeypatch):
+    from app.integrations.google.models import GoogleCredential
+    admin,_,conn=clients
+    row,_,source=stage(admin,monkeypatch);selection=nvl(conn)
+    calls=[]
+    original=sheets.first_tab
+    def counting(db,user,identifier,preview=False):
+        calls.append(1);return original(db,user,identifier,preview)
+    monkeypatch.setattr(sheets,'first_tab',counting)
+    # Recently checked: no Drive call even though the source differs.
+    source['grid']['rowData'][1]['values'][1]['formattedValue']='Edited on Drive'
+    assert admin.get('/api/qc/templates/'+row['id']+'/entry',params=selection).status_code==200 and not calls
+    # Temporary Drive failure: skip the check, keep ACTIVE.
+    aged(conn,row)
+    def down(db,user,identifier,preview=False):
+        calls.append(1);raise HTTPException(502,'Không kết nối được Google.')
+    monkeypatch.setattr(sheets,'first_tab',down)
+    assert admin.get('/api/qc/templates/'+row['id']+'/entry',params=selection).status_code==200 and calls
+    assert admin.get('/api/qc/templates/'+row['id']+'/mapping').json()['status']=='ACTIVE'
+    # Failure backoff: an immediate retry must not hit Drive again.
+    calls.clear();aged(conn,row)
+    assert admin.get('/api/qc/templates/'+row['id']+'/entry',params=selection).status_code==200 and not calls
+    from app.modules.qc import template_runtime
+    template_runtime._recheck_failures.clear()
+    # No Google connection: no check at all.
+    calls.clear();aged(conn,row)
+    conn.execute(GoogleCredential.__table__.delete().where(GoogleCredential.user_id=='_TEST_ADMIN'))
+    monkeypatch.setattr(sheets,'first_tab',counting)
+    assert admin.get('/api/qc/templates/'+row['id']+'/entry',params=selection).status_code==200 and not calls

@@ -5,6 +5,7 @@ are versioned; historical setup/QC rows without them never authorize production.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 from uuid import uuid4
 from cryptography.fernet import InvalidToken
@@ -384,4 +385,6 @@ def record(db,obj):
     return {'id':obj.id,'setup_id':obj.object_id,'official_code':run.official_code,'result':obj.result,
         'quantity':str(obj.quantity),'check_type':obj.check_type,'note':obj.note,'form_data':saved,
         'version':sample(obj)['version'],'state':sample(obj)['state'],'linked_log_id':linked_logs(db,obj),
-        'pdf_pending':bool(export.get('pending')),'pdf_error':export.get('error','')}
+        'pdf_pending':bool(export.get('pending')),'pdf_error':export.get('error',''),
+        'pdf_sha256':export.get('pdf_sha256') if export.get('pdf_sha256') and not export.get('pending') and
+            export.get('pdf_revision')==hashlib.sha256(json.dumps(obj.form_data,sort_keys=True,ensure_ascii=False).encode()).hexdigest() else None}

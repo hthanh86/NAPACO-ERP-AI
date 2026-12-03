@@ -63,7 +63,13 @@ def close(identifier:str,data:SampleVersion,key:str=KeyHeader,user=Depends(viewe
 @router.get('/api/production/sample-episodes/{identifier}/template-options')
 def templates(identifier:str,check_type:Literal['QC ĐẦU CA','QC GIỮA CA','QC CUỐI CA']='QC ĐẦU CA',
         user=Depends(viewer),db=Depends(get_db)):
-    ready(db);setup=service.setup_lock(db,identifier)
+    ready(db)
+    # Kiểm lại nguồn Drive TRƯỚC khi khoá đợt chạy, để không giữ FOR UPDATE trong lúc gọi Drive.
+    unlocked=db.get(service.Setup,identifier)
+    if unlocked and service.info(unlocked):
+        service.runtime.recheck_source(db,user,service.template_entry(db,unlocked,check_type)[0]['id'])
+        db.commit()
+    setup=service.setup_lock(db,identifier)
     definition,values=service.template_entry(db,setup,check_type)
     return {'items':[{'id':definition['id'],'code':definition['code'],'name':definition['name'],
         'version':definition['version'],'mapping':definition['mapping'],'snapshot':definition['snapshot'],

@@ -21,3 +21,10 @@
 #mappingPreview td.signature-range{box-shadow:inset 0 0 0 9999px rgba(139,92,246,.22);outline:2px solid #7c3aed!important;outline-offset:-2px}
 #mappingPreview.signature-picking td{touch-action:none;user-select:none;cursor:crosshair}
 #signatureRangeInfo{padding:10px 14px;border:1px solid #d9c8fa;border-radius:8px;background:#f8f4ff;color:#6030a3;line-height:1.6}
+.mapped-dialog .mapped-readonly-text{white-space:pre-wrap;overflow-wrap:anywhere;color:#31445f}
+.template-lock-help{color:#61738d}
+.drive-lock-notice{padding:8px 12px;border:1px solid #9bc6a6;border-left-width:4px;background:#f1faf3}
+.drive-lock-notice.is-warning{border-color:#d9a441;background:#fff8e6}
+.pdf-hash,#pdfHash{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:8px;font-size:.9em;color:#61738d}
+.readonly-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:220px}
+.pdf-hash[hidden]{display:none}

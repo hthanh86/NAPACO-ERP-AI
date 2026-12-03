@@ -130,13 +130,16 @@ def test_sheets_copy_batch_write_readback_never_writes_original(monkeypatch,sour
           'signer':{'nonce':'nonce-test'},'input':{'signature':[[[.1,.2],[.8,.9]]],
           'answers':[{'id':'width','actual':'501','assessment':'PASS'},{'id':'look','actual':'Sạch','assessment':'PASS'}]}}
     obj=SimpleNamespace(id='QC_TEST',template_id='template',drive_folder_id='folder',source={},form_data=data)
-    writes=[]
+    writes=[];unlocks=[]
     def first(db,user,identifier,preview):
         live=deepcopy(source)
         if source_changed:live['merges']=[]
         return live if identifier==source['spreadsheet_id'] else {**live,'spreadsheet_id':'temporary-copy','title':'Copy'}
     def call(token,path='',**kwargs):
         if kwargs.get('q'):return {'files':[]}
+        if path=='/temporary-copy':
+            assert kwargs['method']=='PATCH' and kwargs['body']=={'contentRestrictions':[{'readOnly':False}]}
+            unlocks.append(path);return {'id':'temporary-copy'}
         assert path=='/'+source['spreadsheet_id']+'/copy'
         return {'id':'temporary-copy'}
     def persist(db,identifier,**kwargs):
@@ -160,6 +163,7 @@ def test_sheets_copy_batch_write_readback_never_writes_original(monkeypatch,sour
     monkeypatch.setattr(sheets_pdf,'export',lambda *args:b'exported-google-pdf')
     monkeypatch.setattr(pdf_signature,'apply_signature',lambda content,*args:content+b'-signed')
     assert sheets_pdf.render(None,None,obj,'token')==b'exported-google-pdf-signed'
+    assert unlocks==['/temporary-copy']  # copy unlocked before any batchUpdate
     assert len(writes)==(2 if source_changed else 1)
     if source_changed:assert any('mergeCells' in request for request in writes[0]['requests'])
     assert sum('updateCells' in request for request in writes[-1]['requests'])==len(values)
@@ -219,12 +223,12 @@ def test_template_pdf_opens_drive_without_downloading_bytes(clients,monkeypatch)
     try:
         obj=db.get(QualityCheck,saved['id']);obj.drive_folder_id='folder'
         revision=drive_bundle.hashlib.sha256(json.dumps(obj.form_data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-        obj.source={drive_bundle.JOB:{'pending':False,'pdf_id':'pdf-on-drive','pdf_revision':revision}};db.commit()
+        obj.source={drive_bundle.JOB:{'pending':False,'pdf_id':'pdf-on-drive','pdf_revision':revision,'pdf_sha256':'a'*64}};db.commit()
     finally:provider.close()
     monkeypatch.setattr(drive_bundle,'call',lambda *args,**kwargs:{'id':'pdf-on-drive','parents':['folder'],'mimeType':'application/pdf','trashed':False})
     monkeypatch.setattr(drive_bundle.httpx,'stream',lambda *args,**kwargs:pytest.fail('Must not proxy/download PDF bytes'))
     detail=admin.get('/api/qc/'+saved['id']).json()
-    assert detail['pdf_url']=='https://drive.google.com/file/d/pdf-on-drive/view'
+    assert detail['pdf_url']=='https://drive.google.com/file/d/pdf-on-drive/view' and detail['pdf_sha256']=='a'*64
     response=admin.get('/api/qc/'+saved['id']+'/pdf',follow_redirects=False)
     assert response.status_code==303,response.text
     assert response.headers['location']==detail['pdf_url']

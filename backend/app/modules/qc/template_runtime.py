@@ -1,6 +1,7 @@
 """Use approved MySQL snapshots without Google calls or Drive side effects."""
 from copy import deepcopy
-from datetime import date
+import time
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, or_, func
@@ -108,6 +109,55 @@ def released(db, identifier, check_type, object_type, product_ids, lock=False):
     return row
 
 
+SOURCE_RECHECK_INTERVAL = timedelta(minutes=10)
+FAILURE_BACKOFF_SECONDS = 120
+_recheck_failures = {}  # template_id -> monotonic time of last Drive failure (in-memory, per process)
+
+
+def recheck_source(db, user, identifier):
+    """Kiểm lại nguồn Drive của template ACTIVE khi chọn để lập phiếu (best effort, giới hạn tần suất).
+
+    Chỉ chạy khi user có GoogleCredential và lần kiểm gần nhất cách >= 10 phút. Lỗi Drive/mạng/quyền chỉ bỏ qua;
+    chỉ khi đọc được nguồn và hash khác bản chụp mới đặt INACTIVE, ghi Audit và trả 409."""
+    from app.integrations.google.models import GoogleCredential
+    from app.integrations.google import sheets
+    from app.core.models import Audit
+    row = db.get(QCTemplate, identifier)
+    if not row or row.status != 'ACTIVE' or not row.approved_at or not row.source_hash:
+        return
+    now = datetime.utcnow()
+    if row.source_checked_at and now - row.source_checked_at < SOURCE_RECHECK_INTERVAL:
+        return
+    if not db.get(GoogleCredential, user.id):
+        return
+    failed_at = _recheck_failures.get(identifier)
+    if failed_at is not None and time.monotonic() - failed_at < FAILURE_BACKOFF_SECONDS:
+        return
+    try:
+        source = sheets.first_tab(db, user, row.spreadsheet_id, True)
+    except Exception:
+        # Drive lỗi tạm thời/không đủ quyền đọc: không ngưng template, chỉ lùi lại không thử lại ngay.
+        _recheck_failures[identifier] = time.monotonic()
+        return
+    _recheck_failures.pop(identifier, None)
+    row = db.scalar(select(QCTemplate).where(QCTemplate.id == identifier).with_for_update()
+                    .execution_options(populate_existing=True))
+    if not row or row.status != 'ACTIVE':
+        return
+    matches = mapping.source_hash(source) == row.source_hash and source['sheet_id'] == row.sheet_id
+    row.source_checked_at = now
+    if matches:
+        db.commit()
+        return
+    row.source_matches = False
+    row.status = 'INACTIVE'
+    row.updated_at = now
+    db.add(Audit(user_id=user.id, action='QC_TEMPLATE_SOURCE_CHANGED', entity_id=row.id,
+                 details={'source_hash':row.source_hash,'detected_on':'select_for_entry'}))
+    db.commit()
+    raise HTTPException(409, 'Template đã bị sửa trên Drive, đã tạm ngưng; quản lý cần đăng ký lại (tạo version mới/Spreadsheet ID khác).')
+
+
 def typed(value, kind, label):
     try:
         if kind == 'number':
@@ -152,8 +202,8 @@ def normalized_answers(fields, entered, *, complete=True):
         if answer.assessment=='FAIL' and not answer.note.strip():
             raise HTTPException(422,'Kết quả NG cần nhập Ghi chú & xử lý: '+field['name'])
         normalized.append({'id':answer.id,'actual':actual,'assessment':answer.assessment,'note':answer.note,
-            'standard':answer.standard if answer.standard is not None else field.get('standard',''),
-            'method':answer.method if answer.method is not None else field.get('method','')})
+            # Tiêu chuẩn/phương pháp chỉ xem: luôn lấy từ template đã duyệt, bỏ qua giá trị client gửi.
+            'standard':field.get('standard',''),'method':field.get('method','')})
         if answer.assessment:
             evaluations.append(answer.assessment)
     if complete and not any(value in {'PASS','FAIL'} for value in evaluations):
@@ -243,6 +293,7 @@ def entry(identifier: str, check_type: CheckType, object_type: ObjectType, objec
           user=Depends(editor_user), db=Depends(get_db)):
     values, product_ids = selection(db, check_type, object_type, object_id)
     row = released(db, identifier, check_type, object_type, product_ids)
+    recheck_source(db, user, row.id)
     return {'id':row.id,'code':row.form_code,'name':row.form_name,'version':row.version,
             'mapping':row.field_mapping,'snapshot':row.source_snapshot,'source_hash':row.source_hash,
             'mapping_hash':mapping.digest(row.field_mapping),'context':values,

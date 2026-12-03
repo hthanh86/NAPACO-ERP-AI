@@ -129,6 +129,7 @@ def detail_record(db, obj):
     result['evidence_step'] = (task or {}).get('step', '')
     result['signatures_missing'] = drive_bundle.missing_signers(obj)
     result['pdf_url'] = ('https://drive.google.com/file/d/'+task['pdf_id']+'/view') if task and task.get('pdf_id') and task.get('pdf_revision') and not task.get('pending') else None
+    result['pdf_sha256'] = task.get('pdf_sha256') if result['pdf_url'] and task else None
     if obj.template_id:
         from app.modules.qc import mapping
         result['criterion_note_cells']=mapping.criterion_notes(obj.form_data['template']['snapshot'],obj.form_data['template']['mapping'])

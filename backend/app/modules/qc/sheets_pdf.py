@@ -72,6 +72,9 @@ def render(db,user,obj,token,progress=None):
                 created=call(token,'/'+definition['spreadsheet_id']+'/copy',method='POST',body={
                     'name':'_QC_TEMP_'+obj.id,'parents':[obj.drive_folder_id],'appProperties':{'qc_temp':key}},fields='id')
                 temporary=created['id']
+                try:  # Bản sao có thể kế thừa khoá readOnly của template đã duyệt; mở khoá bản sao trước khi ghi.
+                    call(token,'/'+temporary,method='PATCH',body={'contentRestrictions':[{'readOnly':False}]},fields='id')
+                except Exception:pass
         obj=persist(db,obj.id,expected_revision=revision,temp_copy_id=temporary,temp_revision=revision,temp_key=key,step='mapping')
     if temporary==definition['spreadsheet_id']:
         raise HTTPException(409,'Từ chối ghi vào template gốc.')

@@ -7,7 +7,7 @@
   async function api(url,options={}){
     const response=await fetch(url,{cache:'no-store',...options});let body;
     try{body=await response.json();}catch{throw Error('Không đọc được phản hồi máy chủ (HTTP '+response.status+'). Vui lòng thử lại.');}
-    if(!response.ok)throw Error(typeof body.detail==='string'?body.detail:(body.detail||[]).map(item=>item.loc?.includes('quantity')?'Số lượng kiểm tra phải là số nguyên dương.':item.msg).join('; ')||'Không thực hiện được yêu cầu.');
+    if(!response.ok){const failure=Error(typeof body.detail==='string'?body.detail:(body.detail||[]).map(item=>item.loc?.includes('quantity')?'Số lượng kiểm tra phải là số nguyên dương.':item.msg).join('; ')||'Không thực hiện được yêu cầu.');failure.status=response.status;throw failure;}
     return body;
   }
   const params=()=>new URLSearchParams({check_type:$('checkType').value,object_type:$('objectType').value,object_id:$('objectId').value});
@@ -28,6 +28,7 @@
     $('resignMapped').hidden=!record||!canEditRecord;
     $('mappedPdf').hidden=!record?.pdf_url;
     if(record?.pdf_url)$('mappedPdf').href=record.pdf_url;
+    const hash=$('mappedPdfHash');if(hash){const full=record?.pdf_url&&record?.pdf_sha256;hash.hidden=!full;hash.replaceChildren();if(full){hash.title=full;const text=el('span','SHA-256 PDF: '+full.slice(0,8)+'…'),copy=el('button','Sao chép');copy.type='button';copy.onclick=async()=>{try{await navigator.clipboard.writeText(full);copy.textContent='Đã sao chép';}catch{copy.textContent='Không sao chép được';}};hash.append(text,copy);}}
   }
   async function refresh(){
     if(record)return;
@@ -85,7 +86,7 @@
     }
     function reference(field,old){
       const standard=el('td');standard.className='mapped-standard';
-      for(const [key,cellKey,label] of [['standard','standard_cell','Tiêu chuẩn kỹ thuật'],['method','method_cell','Phương pháp kiểm tra']]){if(!field[cellKey])continue;const text=el('textarea');text.value=old?.[key]??field[key]??'';text.maxLength=2000;text.rows=2;text.disabled=readonly;text.setAttribute('aria-label',field.name+' · '+label);text.oninput=()=>{const target=nodeAt(field[cellKey]);if(target)target.firstChild.textContent=text.value;};standard.append(el('small',label),text);standard[key+'Input']=text;}
+      for(const [key,cellKey,label] of [['standard','standard_cell','Tiêu chuẩn kỹ thuật'],['method','method_cell','Phương pháp kiểm tra']]){if(!field[cellKey])continue;const text=el('div',field[key]||'—');text.className='mapped-readonly-text';text.title='Lấy từ template đã duyệt — chỉ xem';standard.append(el('small',label),text);}
       // Display order specifications alongside the approved standard, never infer tolerances.
       if(values.material_id||$('objectType').value==='NVL'){
         const name=field.name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/gi,'d').toLowerCase();
@@ -156,7 +157,7 @@
           if(!assessment.value)throw Error('Cần đánh giá '+field.name);
           if(assessment.value!=='NA'&&!actual.value.trim())throw Error('Thiếu kết quả '+field.name);
           if(assessment.value==='FAIL'&&!note.value.trim())throw Error('Kết quả NG cần nhập Ghi chú & xử lý: '+field.name);
-          return {id:field.id,actual:assessment.value==='NA'?'':actual.value.trim(),assessment:assessment.value||null,note:note.value.trim(),standard:referenceCell.standardInput?.value??null,method:referenceCell.methodInput?.value??null};
+          return {id:field.id,actual:assessment.value==='NA'?'':actual.value.trim(),assessment:assessment.value||null,note:note.value.trim()};
         });
         const evaluations=answers.map(answer=>answer.assessment).filter(Boolean);
         if(!evaluations.some(value=>value==='PASS'||value==='FAIL'))throw Error('Cần ít nhất một tiêu chí Đạt hoặc Không đạt để kết luận.');
@@ -187,7 +188,7 @@
         const id=$('mappedTemplate').value;entry=draft=null;legacy.reset();mode();if(!id)return;
         const current=++epoch;loading=true;mode();
         try{const data=await api('/api/qc/templates/'+encodeURIComponent(id)+'/entry?'+params());if(current!==epoch)return;entry=data;$('standardUrl').value='';$('imageUrl').value='';$('result').value='';mode();edit();}
-        catch(error){if(current===epoch)$('mappedSummary').textContent=error.message;}
+        catch(error){if(current===epoch){if(error.status===409){loading=false;await refresh();}$('mappedSummary').textContent=error.status===409?error.message+' Danh sách template đã được tải lại.':error.message;}}
         finally{if(current===epoch){loading=false;mode();}}
       };
       $('useLegacyForm').onclick=()=>{entry=draft=null;$('mappedTemplate').value='';$('result').value='';mode();};

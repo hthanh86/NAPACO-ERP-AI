@@ -249,6 +249,7 @@ def prepare(db, user, identifier, progress=None):
             if progress:progress('upload_pdf')
             upload_pdf(token, job['pdf_id'], content)
             job['pdf_revision'] = revision
+            job['pdf_sha256'] = hashlib.sha256(content).hexdigest()
         job.update(pending=False, error='', step='evidence' if set(job.get('expected_uploads',[]))-set(job.get('completed_uploads',[])) else 'complete')
         obj.source = {**(obj.source or {}), JOB:job}
         db.commit()
