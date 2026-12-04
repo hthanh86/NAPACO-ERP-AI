@@ -259,14 +259,14 @@ def change_state(db,user,identifier,data,start=False,*,preview=False,require_sam
         if db.scalar(select(MaterialHandover.id).where(MaterialHandover.run_id==identifier,MaterialHandover.state.in_(['draft','awaiting_receipt'])).limit(1)):
             fail('LSX còn phiếu bàn giao chưa xong; hủy nháp hoặc ký nhận trước khi kết thúc.',409)
         if run.status==RUNNING and not db.scalar(select(FormingLog.id).where(FormingLog.production_order_id==run.id).limit(1)):
-            fail('Cần chốt ít nhất một ca trước khi kết thúc.')
+            fail('Cần có ít nhất một nhật ký sản xuất trước khi kết thúc LSX.')
         context=shift_context(db,run.id,readonly=preview)
         # A return awaiting warehouse acknowledgement is not a completed handover.
         from app.modules.materials.inventory.models import FilmMovement
         if db.scalar(select(FilmMovement.id).where(FilmMovement.production_order_id==run.id,
                 FilmMovement.kind=='TRẢ NVL',FilmMovement.receiver_id=='').limit(1)):
             fail('Còn phiếu trả NVL chờ kho xác nhận; hoàn tất bàn giao trước khi kết thúc LSX.',409)
-        if any(s['movements'] for s in context['sources']):fail('Còn cấp/trả chưa chốt vào ca; chốt ca trước khi kết thúc.')
+        if any(s['movements'] for s in context['sources']):fail('Còn cấp/trả NVL chưa được ghi vào nhật ký; hãy ghi nhật ký trước khi kết thúc LSX.')
         if any(D(lot['usable_kg'])!=ZERO or D(lot['legacy_accounting_kg'])!=ZERO for lot in context['lots']):
             fail('NVL còn số dư hoặc chưa đối soát theo lô; trả/chuyển và chốt nhật ký trước khi kết thúc LSX.',409)
         if not preview:run.status=ENDED

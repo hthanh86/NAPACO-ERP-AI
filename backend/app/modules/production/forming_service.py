@@ -6,7 +6,7 @@ parameters are reference-only; unknown actual measures remain NULL.
 from datetime import datetime,time,timedelta
 import json
 from fastapi import HTTPException
-from sqlalchemy import select,func,literal_column
+from sqlalchemy import select,func,literal_column,or_,false
 from app.auth.models import User
 from app.modules.production import run_service as runs,release_service as release,sample_service as samples
 from app.modules.production.run_schemas import ShiftInput,VersionInput,SetupInput
@@ -114,7 +114,7 @@ def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=Non
         except HTTPException as error:
             if error.status_code not in {404,409,422}:raise
             blocked=error.detail
-    evidence=evidence_records(db,setup.id,edit_id or journal_id) if setup else []
+    evidence=evidence_records(db,setup.id,provisional_ids(previous) if edit_id else journal_id) if setup else []
     attached=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('qc_evidence_ids',[]) if previous else []
     if attached:
         existing={q['id'] for q in evidence}
@@ -135,6 +135,38 @@ def context(db,run_id,machine_id,setup_id=None,until=None,edit_id=None,since=Non
         'continue_blocked':continue_blocked(db,run_id,machine_id) if reopened else '','latest_log_id':latest.id if latest else None,'journal':runs.shift_detail(db,edit_id) if previous else None}
 
 
+def next_code(db,day):
+    """NKH_yymmdd_xx: số lớn nhất đã dùng trong ngày + 1. Gọi trong allocation_api.write (đã khóa trạng thái chung) nên không trùng khi ghi đồng thời."""
+    prefix='NKH_'+day.strftime('%y%m%d')+'_'
+    used=[]
+    for identifier in db.scalars(select(FormingLog.id).where(FormingLog.id.startswith(prefix,autoescape=True)).limit(1000)):
+        tail=identifier[len(prefix):]
+        if len(tail)==2 and tail.isdigit():used.append(int(tail))
+    number=max(used,default=0)+1
+    if number>99:fail('Đã đủ 99 nhật ký trong ngày '+day.strftime('%d/%m/%Y')+'; không thể tạo thêm mã nhật ký.',409)
+    return prefix+format(number,'02d')
+
+
+def time_breakdown(data):
+    """Chạy thuần = (kết thúc - bắt đầu) - tổng setup - tổng nghỉ; tính theo giây đã chuẩn hóa như khi lưu nhật ký."""
+    start,end=runs.local(data.start),runs.local(data.end)
+    elapsed=int((end-start).total_seconds());setup=0;rest=0;rows=[]
+    for row in sorted(data.time_intervals,key=lambda r:(r.start,r.end)):
+        a,b=runs.local(row.start),runs.local(row.end);seconds=int((b-a).total_seconds())
+        if a<start or b>end:fail('Dòng setup/nghỉ phải nằm trong khoảng bắt đầu - kết thúc của nhật ký.',422)
+        if row.kind=='setup':setup+=seconds
+        else:rest+=seconds
+        rows.append({'kind':row.kind,'start':a.replace(tzinfo=runs.ZONE).isoformat(),'end':b.replace(tzinfo=runs.ZONE).isoformat()})
+    pure=elapsed-setup-rest
+    if pure<0:fail('Tổng thời gian setup và nghỉ vượt khoảng nhật ký.',422)
+    return {'intervals':rows,'setup_seconds':setup,'break_seconds':rest,'pure_seconds':pure,'elapsed_seconds':elapsed}
+
+
+def provisional_ids(log):
+    entry=((log.shift_snapshot or {}).get('forming_entry_v1') or {}) if log else {}
+    return [i for i in [log.id if log else None,entry.get('provisional_id')] if i]
+
+
 def save(db,user,run_id,data,edit_id=None):
     current=machine(db,data.machine_id);run=runs.run_lock(db,run_id,data.run_version)
     assigned=release.assignment(db,run_id,'forming')
@@ -153,9 +185,17 @@ def save(db,user,run_id,data,edit_id=None):
     # Forms created while entering this diary already carry its provisional ID.
     # Validate those implicit links too, so reusing a provisional ID cannot claim
     # evidence that another diary has explicitly taken in the meantime.
+    # Create: data.id is the client's provisional ID. Edit: the stored NKH code plus the
+    # provisional ID kept in the diary snapshot (forms still carry the provisional one).
+    previous=db.get(FormingLog,edit_id) if edit_id else None
+    provisional=data.id if not edit_id else ((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('provisional_id') if previous else None
+    link_ids=provisional_ids(previous) if edit_id else [data.id]
+    if not edit_id and db.scalar(select(FormingLog.id).where(FormingLog.production_order_id==run_id,or_(FormingLog.id==data.id,
+            FormingLog.shift_snapshot['forming_entry_v1']['provisional_id'].as_string()==data.id)).limit(1)):
+        fail('Nhật ký này đã được lưu; nạp lại danh sách nhật ký thay vì lưu lại.',409)
     metadata=QC.form_data[samples.SAMPLE]
     implicit=set(db.scalars(select(QC.id).where(QC.production_order_id==run_id,
-        metadata['journal_id'].as_string()==(edit_id or data.id),metadata['state'].as_string()!='cancelled')))
+        metadata['journal_id'].as_string().in_(link_ids),metadata['state'].as_string()!='cancelled')))
     references=[];types=set();identifiers=set()
     for identifier in sorted(set(selected)|implicit):
         obj=samples.qc_lock(db,identifier,selected.get(identifier))
@@ -176,7 +216,6 @@ def save(db,user,run_id,data,edit_id=None):
     episode=samples.info(setup) if setup else {}
     if setup and not edit_id and episode.get('closed_at'):fail('Đợt chạy đã đóng; chọn đợt mới cho nhật ký này.',409)
     if setup and episode['version']!=data.episode_version:fail('Đợt chạy đã thay đổi; nạp lại trước khi lưu.',409)
-    previous=db.get(FormingLog,edit_id) if edit_id else None
     if previous:
         attached=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}).get('qc_evidence_ids',[])
         if (set(attached)|implicit)!=identifiers:fail('Không đổi liên kết bằng chứng QC của nhật ký đã lưu.',409)
@@ -194,7 +233,7 @@ def save(db,user,run_id,data,edit_id=None):
     if reopen:
         # Diary being edited closed the episode itself: reopen inside this transaction; close again below if still 'close'.
         if not setup or not episode.get('closed_at') or episode.get('closed_reason')=='new_setup':fail('Đợt chạy đã bị đóng bởi thao tác khác; không mở lại được.',409)
-        if samples.stamp(episode['valid_until'])<=release.now() or samples.fingerprint(db,run,setup)!=episode['fingerprint']:
+        if data.episode_action=='continue' and (samples.stamp(episode['valid_until'])<=release.now() or samples.fingerprint(db,run,setup)!=episode['fingerprint']):
             fail('Đợt chạy đã hết hạn hoặc kế hoạch đã đổi; không mở lại được.',409)
         episode={**episode,'closed_at':None,'closed_by':None,'closed_reason':None}
         setup.source={**setup.source,samples.EPISODE:episode}
@@ -211,6 +250,16 @@ def save(db,user,run_id,data,edit_id=None):
         runs.change_state(db,user,run_id,VersionInput(version=run.version,note='Bắt đầu từ nhật ký định hình'),start=True,require_sample=False)
     fields=set(ShiftInput.model_fields)
     payload=data.model_dump(include=fields)
+    breakdown=time_breakdown(data)
+    old_entry=((previous.shift_snapshot or {}).get('forming_entry_v1') or {}) if previous else {}
+    keep_old=bool(previous) and not data.time_intervals and not old_entry.get('time_breakdown')
+    if keep_old:
+        # Nhật ký cũ chưa có dòng thời gian: giữ chạy thuần/setup đã lưu, không ghi đè bằng chạy thông.
+        payload['pure_seconds']=previous.shift_snapshot.get('pure_seconds');payload['setup_seconds']=previous.shift_snapshot.get('setup_seconds')
+    else:
+        payload['pure_seconds']=breakdown['pure_seconds'];payload['setup_seconds']=breakdown['setup_seconds']
+    payload['start']=runs.local(data.start).replace(tzinfo=runs.ZONE);payload['end']=runs.local(data.end).replace(tzinfo=runs.ZONE)
+    if not edit_id:payload['id']=next_code(db,runs.local(data.start).date())
     payload['setup_id']=setup.id
     payload['run_version']=run.version;payload['note']=data.note.strip() or 'Nhật ký định hình'
     result=runs.save_shift(db,user,run_id,ShiftInput(**payload),edit_id,require_sample=False)
@@ -221,6 +270,7 @@ def save(db,user,run_id,data,edit_id=None):
         'calendar':old_calendar or calendar(db,current),'source_hash':data.source_hash,
         'entry_method':'machine_first','edit_reason':data.edit_reason,'qc_policy':'evidence_optional',
         'qc_reference':{'setup_id':setup.id,'journal_id':log.id},
+        'provisional_id':provisional,**({} if keep_old else {'time_breakdown':breakdown}),
         'qc_evidence_ids':sorted(identifiers),'qc_evidence':references,
         'timing_calculation':{'basis':'entered_speed_x_total_sheets','interval_seconds':interval_seconds,
             'calculated_seconds':calculated_seconds,
@@ -251,7 +301,9 @@ def evidence_query():
 
 def evidence_records(db,setup_id,journal_id=None):
     query=evidence_query().where(QC.object_id==setup_id)
-    if journal_id:query=query.where(QC.form_data[samples.SAMPLE]['journal_id'].as_string()==journal_id)
+    if journal_id is not None:
+        ids=journal_id if isinstance(journal_id,list) else [journal_id]
+        query=query.where(QC.form_data[samples.SAMPLE]['journal_id'].as_string().in_([i for i in ids if i]) if any(ids) else false())
     return read_evidence(db,query)
 
 
@@ -343,7 +395,11 @@ def history(db,machine_id,run_id,start_day,end_day,page,size):
     query=select(FormingLog.id,FormingLog.production_order_id.label('run_id'),Run.official_code,
         FormingLog.shift_start,FormingLog.shift_end,FormingLog.good,FormingLog.ng,FormingLog.version,
         machine_expression().label('machine_id'),User.name.label('staff_name'),
-        FormingLog.shift_snapshot[samples.SAMPLE]['qc_id'].as_string().label('sample_qc_id'))
+        FormingLog.shift_snapshot[samples.SAMPLE]['qc_id'].as_string().label('sample_qc_id'),
+        FormingLog.shift_snapshot['pure_seconds'].as_string().label('pure_seconds'),
+        FormingLog.shift_snapshot['setup_seconds'].as_string().label('setup_seconds'),
+        FormingLog.shift_snapshot['forming_entry_v1']['time_breakdown']['break_seconds'].as_string().label('break_seconds'),
+        FormingLog.shift_snapshot['forming_entry_v1']['episode_action'].as_string().label('episode_action'))
     query=query.join(Run,Run.id==FormingLog.production_order_id).outerjoin(User,User.id==FormingLog.staff_id)
     query=query.where(FormingLog.shift_snapshot.is_not(None))
     if machine_id:query=query.where(machine_expression()==machine_id)
@@ -352,4 +408,13 @@ def history(db,machine_id,run_id,start_day,end_day,page,size):
     if end_day:query=query.where(FormingLog.run_date<=end_day)
     total=db.scalar(select(func.count()).select_from(query.subquery()))
     rows=db.execute(query.order_by(FormingLog.shift_start.desc(),FormingLog.id.desc()).offset((page-1)*size).limit(size)).mappings()
-    return {'items':[dict(r) for r in rows],'total':total,'page':page,'size':size}
+    return {'items':[history_item(r) for r in rows],'total':total,'page':page,'size':size}
+
+
+def history_item(row):
+    item=dict(row)
+    for key in ('pure_seconds','setup_seconds','break_seconds'):
+        try:item[key]=float(item[key]) if item[key] not in (None,'null','') else None
+        except (TypeError,ValueError):item[key]=None
+    if item['episode_action'] not in ('continue','close'):item['episode_action']=None
+    return item

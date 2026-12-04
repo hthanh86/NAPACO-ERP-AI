@@ -289,9 +289,13 @@ def sign(db,user,request,identifier,data):
 
 
 def forming_evidence_link(qc_id,journal_id):
-    return or_(FormingLog.id==journal_id,
-        FormingLog.shift_snapshot[SAMPLE]['qc_id'].as_string()==qc_id,
-        func.json_contains(FormingLog.shift_snapshot['forming_entry_v1']['qc_evidence_ids'],func.json_quote(qc_id))==1)
+    conditions=[FormingLog.shift_snapshot[SAMPLE]['qc_id'].as_string()==qc_id,
+        func.json_contains(FormingLog.shift_snapshot['forming_entry_v1']['qc_evidence_ids'],func.json_quote(qc_id))==1]
+    # Python None would render IS NULL and match every old diary without a provisional ID.
+    if journal_id is not None:
+        conditions[:0]=[FormingLog.id==journal_id,
+            FormingLog.shift_snapshot['forming_entry_v1']['provisional_id'].as_string()==journal_id]
+    return or_(*conditions)
 
 
 def linked_logs(db,obj,lock=False):
