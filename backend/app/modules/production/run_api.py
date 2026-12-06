@@ -10,9 +10,10 @@ from app.core.paths import FRONTEND_ROOT
 from app.modules.materials.inventory.allocation_api import access,write,KeyHeader
 from app.modules.production.models import ProductionOrder,FormingLog
 from app.modules.production.run_models import ProductionOrderItem,DownstreamItem
-from app.modules.production.run_schemas import RunInput,VersionInput,ShiftInput,DownstreamInput,CalendarDefaultInput,BindMaterialInput,SetupInput
+from app.modules.production.run_schemas import RunInput,VersionInput,FinishInput,ShiftInput,DownstreamInput,CalendarDefaultInput,BindMaterialInput,SetupInput
 from app.modules.production import run_service as service
 from app.modules.production import release_service
+from app.modules.production import pending_service
 from app.modules.production.calendar_settings import read_default,save_default
 from app.modules.production.planning_api import commit
 
@@ -130,7 +131,7 @@ def bind_material(identifier:str,data:BindMaterialInput,key:str=KeyHeader,user=D
 
 
 @router.post('/api/production/runs/{identifier}/finish')
-def finish(identifier:str,data:VersionInput,key:str=KeyHeader,user=Depends(access),db=Depends(get_db)):
+def finish(identifier:str,data:FinishInput,key:str=KeyHeader,user=Depends(access),db=Depends(get_db)):
     ready(db);return write(db,user,'run:finish:'+identifier,data,key,lambda:service.change_state(db,user,identifier,data))
 
 
@@ -142,11 +143,24 @@ def context(identifier:str,user=Depends(access),db=Depends(get_db)):
 @router.get('/api/production/runs/{identifier}/shifts')
 def shifts(identifier:str,page:int=Query(1,ge=1),size:int=Query(25,ge=1,le=100),user=Depends(access),db=Depends(get_db)):
     ready(db)
-    query=select(FormingLog.id,FormingLog.shift_start,FormingLog.shift_end,FormingLog.good,FormingLog.ng,FormingLog.version).where(
+    entry=FormingLog.shift_snapshot['forming_entry_v1']
+    query=select(FormingLog.id,FormingLog.shift_start,FormingLog.shift_end,FormingLog.good,FormingLog.ng,FormingLog.version,FormingLog.setup_id).where(
         FormingLog.production_order_id==identifier,FormingLog.shift_snapshot.is_not(None))
     total=db.scalar(select(func.count()).select_from(query.subquery()))
-    return {'items':[dict(r) for r in db.execute(query.order_by(FormingLog.shift_end.desc(),FormingLog.id)
-        .offset((page-1)*size).limit(size)).mappings()],'total':total,'page':page,'size':size}
+    page_query=query.add_columns(entry['qc_evidence_ids'].label('qc_ids')).order_by(FormingLog.shift_end.desc(),FormingLog.id).offset((page-1)*size).limit(size)
+    rows=[dict(r) for r in db.execute(page_query).mappings()]
+    raw={r['id']:r.pop('qc_ids') for r in rows}
+    status=pending_service.shift_qc_status(db,{k:[i for i in v if isinstance(i,str)] if isinstance(v,list) else [] for k,v in raw.items()})
+    for r in rows:r['qc_evidence'],r['qc_missing']=status[r['id']]
+    return {'items':rows,'total':total,'page':page,'size':size}
+
+
+@router.get('/api/production/shifts')
+def shift_list(q:str=Query('',max_length=200),machine_id:str=Query('',max_length=100),date_from:date|None=None,date_to:date|None=None,
+               qc:Literal['','missing']='',page:int=Query(1,ge=1),size:int=Query(25,ge=1,le=100),user=Depends(access),db=Depends(get_db)):
+    ready(db);q=q.strip()
+    from app.modules.production import forming_service
+    return forming_service.shift_list(db,q,machine_id.strip(),date_from,date_to,qc,page,size)
 
 
 @router.get('/api/production/shifts/{identifier}')

@@ -3,7 +3,7 @@
 Mutations are called inside allocation_api.write's shared ERP transaction.
 """
 import json
-from datetime import datetime,timezone
+from datetime import datetime,timedelta,timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,6 +16,7 @@ from app.modules.qc.signing import identity,same_signer
 from app.modules.qc.mapping import digest
 from app.modules.materials.inventory.handover_models import MaterialHandover as H
 from app.modules.materials.inventory import allocation_service as material
+from app.modules.materials.inventory import handover_perms as perms,handover_record as records
 from app.modules.materials.inventory.allocation_models import MaterialAllocation as Allocation
 from app.modules.materials.inventory.models import FilmMovement
 from app.modules.materials.inventory.handover_sources import received
@@ -96,7 +97,7 @@ def create_issue(db,user,allocation_id,data):
         created_by=user.id,created_at=now(),snapshot=encoded({'official_code':run.official_code,'receipt_id':a.receipt_id,
             'order_line_id':a.order_line_id,'standard_id':a.standard_id,'quantity_kg':data.kg,'note':data.note}))
     db.add(row);material.audit(db,user,'MATERIAL_HANDOVER_DRAFT',row.id,{'run_id':run.id,'quantity_kg':str(data.kg)})
-    db.flush();return record(row)
+    db.flush();return {**record(row),'warnings':records.iqc_warnings(db,a.receipt_id)}
 
 
 def create_run_issues(db,user,run_id):
@@ -127,27 +128,43 @@ def create_transfer(db,user,source_id,data):
             'order_line_id':data.order_line_id,'standard_id':data.standard_id,'quantity_kg':data.kg,
             'source_issue_id':source_id,'measured_remaining_kg':data.measured_remaining_kg,'note':data.note}))
     db.add(row);material.audit(db,user,'MATERIAL_TRANSFER_DRAFT',row.id,{'source_issue_id':source_id,'quantity_kg':str(data.kg)})
-    db.flush();return record(row)
+    db.flush();return {**record(row),'warnings':records.iqc_warnings(db,a.receipt_id)}
 
 
-def content(row,role,signature):
-    return digest(encoded({'scope':'material_handover_v1','document_id':row.id,'version':row.version,
-        'role':role,'mode':row.mode,'run_id':row.run_id,'quantity_kg':row.quantity,'snapshot':row.snapshot,
-        'issuer_proof':row.issue_signature if role=='receipt' else None,'signature':signature}))
+NOT_SIGNED_KEYS={'photos','record'}  # ảnh/hồ sơ Drive bổ sung sau, không nằm trong nội dung được ký
+
+
+def evidence(data):
+    """Phần bằng chứng tùy chọn đi cùng chữ ký; thiếu = hash giữ nguyên như trước pha 5."""
+    if data.role=='issue' and data.acknowledge_iqc:return {'acknowledge_iqc':True}
+    if data.role=='receipt' and data.actual_received_kg is not None:return {'actual_received_kg':str(data.actual_received_kg)}
+    return None
+
+
+def content(row,role,signature,extra=None):
+    payload={'scope':'material_handover_v1','document_id':row.id,'version':row.version,
+        'role':role,'mode':row.mode,'run_id':row.run_id,'quantity_kg':row.quantity,
+        'snapshot':{k:v for k,v in row.snapshot.items() if k not in NOT_SIGNED_KEYS},
+        'issuer_proof':row.issue_signature if role=='receipt' else None,'signature':signature}
+    if extra:payload['evidence']=extra
+    return digest(encoded(payload))
 
 
 def check_edit(db,user,row):
     require(db,user,'PRODUCTION_EDIT')
     if row.state not in {'awaiting_receipt','received'}:material.fail('Chỉ sửa phiếu đã ký cấp (chờ bàn giao hoặc đã nhận).',409)
-    from app.modules.production.run_models import ShiftMaterial
-    used=db.scalar(select(FormingLog.id).join(ShiftMaterial,ShiftMaterial.log_id==FormingLog.id).where(
-        FormingLog.production_order_id==row.run_id,ShiftMaterial.receipt_id==row.snapshot['receipt_id']).limit(1))
-    if used:material.fail('Lô này đã có nhật ký định hình dùng nguồn NVL; không sửa phiếu, chỉ xem.',409)
+
+
+def check_actual_kg(row,kg):
+    """Kg thực nhận không được lớn hơn kg cấp trên phiếu."""
+    if kg is not None and Decimal(str(kg))>row.quantity:
+        material.fail('Kg thực nhận ('+str(round(float(kg),2))+' kg) không được lớn hơn kg cấp ('+str(round(float(row.quantity),2))+' kg).',422)
 
 
 def check_role(db,user,row,role):
     if role=='edit':return check_edit(db,user,row)
-    require(db,user,'PRODUCTION_EDIT')
+    if role=='issue':perms.require_sign(db,user,perms.ISSUE,'PRODUCTION_EDIT')
+    else:perms.require_sign(db,user,perms.MACHINE,'PRODUCTION_EDIT')
     expected='draft' if role=='issue' else 'awaiting_receipt'
     if row.state!=expected:material.fail('Phiếu không ở trạng thái được ký cho bước này.',409)
     if role=='issue' and row.mode=='transfer':require(db,user,'NVL_RECEIVE');require(db,user,'NVL_STOCK_VIEW')
@@ -165,9 +182,10 @@ def confirm_signature(db,user,request,row,data):
     check_role(db,user,row,data.role)
     actor=identity(request,db,user,data.signer_name)
     receipt_not_issuer(row,data.role,actor)
+    if data.role=='issue':records.require_iqc_ack(db,row.snapshot['receipt_id'],data.acknowledge_iqc)
     signed={**actor,'scope':'material_handover_v1','role':data.role,'document_id':row.id,'version':row.version,
         'signed_at':datetime.now(timezone.utc).isoformat(),'nonce':uuid4().hex,
-        'method':'simple_name_drawn','content_hash':content(row,data.role,data.signature)}
+        'method':'simple_name_drawn','content_hash':content(row,data.role,data.signature,evidence(data))}
     token=cipher().encrypt(json.dumps(signed).encode()).decode()
     return {'confirmation':token,'signer_name':actor['signer_name'],'name':actor['name'],'email':actor['email'],'signed_at':signed['signed_at']}
 
@@ -179,7 +197,7 @@ def verify_signature(db,user,request,row,data):
         signed=json.loads(cipher().decrypt((data.confirmation or '').encode(),ttl=8*3600))
         if any(signed.get(k)!=v for k,v in {'scope':'material_handover_v1','role':data.role,'document_id':row.id,
                 'version':row.version,'user_id':user.id,'session':actor['session'],
-                'signer_name':actor['signer_name'],'content_hash':content(row,data.role,data.signature)}.items()):raise ValueError()
+                'signer_name':actor['signer_name'],'content_hash':content(row,data.role,data.signature,evidence(data))}.items()):raise ValueError()
     except (InvalidToken,ValueError,TypeError,KeyError):
         material.fail('Nội dung, nét ký hoặc phiên xác nhận đã thay đổi. Hãy ký xác nhận lại.',422)
     return {**signed,'signature':data.signature,'confirmed_at':signed['signed_at'],
@@ -203,6 +221,10 @@ def sign(db,user,request,identifier,data):
     at=effective_time(row,data)
     proof=verify_signature(db,user,request,row,data)
     if data.role=='issue':
+        warnings=records.require_iqc_ack(db,row.snapshot['receipt_id'],data.acknowledge_iqc)
+        if warnings:
+            row.snapshot=encoded({**row.snapshot,'iqc_ack':{'status':warnings[0]['code'],'by':proof['signer_name'],
+                'by_user':user.id,'at':now().isoformat(),'message':' '.join(w['message'] for w in warnings)}})
         row.issue_signature=encoded(proof)
         if row.mode=='issue':
             a=material.allocation_lock(db,row.allocation_id)
@@ -222,6 +244,11 @@ def sign(db,user,request,identifier,data):
             material.fail('Phiếu cấp không khớp hồ sơ đã ký hoặc đã có người nhận; cần tải lại.',409)
         movement.receiver_id=user.id
         row.receipt_signature=encoded(proof);row.received_by=user.id;row.received_at=at;row.state='received'
+        extra={'record':records.pending_record(row.snapshot.get('record'))}
+        if data.parent_folder_id:extra['record']['drive_folder_id']=data.parent_folder_id
+        check_actual_kg(row,data.actual_received_kg)
+        if data.actual_received_kg is not None:extra['actual_received_kg']=data.actual_received_kg  # K6/K7: tùy chọn
+        row.snapshot=encoded({**row.snapshot,**extra})
         run=db.get(Run,row.run_id);run.version+=1
     row.version+=1
     material.audit(db,user,'MATERIAL_HANDOVER_'+data.role.upper(),row.id,{'run_id':row.run_id,
@@ -234,8 +261,16 @@ def local_naive(value):
     return value.replace(microsecond=0)
 
 
+def code_of(db,row):
+    """Mã hiển thị BG_yymmdd_xx: số thứ tự trong ngày lập phiếu (theo giờ tạo, rồi id). Tính từ dữ liệu, không đổi id nội bộ."""
+    start=row.created_at.replace(hour=0,minute=0,second=0,microsecond=0);end=start+timedelta(days=1)
+    before=db.scalar(select(func.count()).select_from(H).where(H.created_at>=start,H.created_at<end,
+        or_(H.created_at<row.created_at,(H.created_at==row.created_at)&(H.id<row.id))))
+    return 'BG_'+row.created_at.strftime('%y%m%d')+'_'+format(before+1,'02d')
+
+
 def edit(db,user,request,identifier,data):
-    row=lock(db,identifier,data.version);check_edit(db,user,row)
+    row=lock(db,identifier,data.version);check_edit(db,user,row);check_actual_kg(row,data.actual_received_kg)
     proof=verify_signature(db,user,request,row,data)
     stamp=now()
     issued=local_naive(data.issued_at) if data.issued_at else row.issued_at
@@ -248,9 +283,13 @@ def edit(db,user,request,identifier,data):
     note=row.snapshot.get('note','') if data.note is None else data.note.strip()
     before={'issued_at':row.issued_at,'received_at':row.received_at,'note':row.snapshot.get('note','')}
     snapshot=dict(row.snapshot);snapshot['note']=note
+    if data.actual_received_kg is not None:
+        if row.state!='received':material.fail('Chỉ ghi kg thực nhận khi phiếu đã được nhận.',422)
+        before['actual_received_kg']=snapshot.get('actual_received_kg');snapshot['actual_received_kg']=str(data.actual_received_kg)
     if data.mode=='revision':
         snapshot['revisions']=[*snapshot.get('revisions',[]),{'revision':len(snapshot.get('revisions',[]))+1,'edited_at':stamp.isoformat(),
             'edited_by':user.id,'before':encoded(before),'signer':proof.get('signer_name') or proof['name'],'content_hash':proof['content_hash']}]
+    if row.state=='received':snapshot['record']={**records.pending_record(snapshot.get('record')),'drive_status':'pending','stale':True}
     row.snapshot=encoded(snapshot)
     if issued!=row.issued_at:
         movement=db.scalar(select(FilmMovement).where(FilmMovement.id==row.movement_id).with_for_update())
@@ -259,7 +298,7 @@ def edit(db,user,request,identifier,data):
     run=db.get(Run,row.run_id);run.version+=1
     row.version+=1
     material.audit(db,user,'MATERIAL_HANDOVER_EDIT',row.id,{'mode':data.mode,'before':encoded(before),
-        'after':encoded({'issued_at':issued,'received_at':received,'note':note}),'content_hash':proof['content_hash'],'version':row.version})
+        'after':encoded({'issued_at':issued,'received_at':received,'note':note,'actual_received_kg':snapshot.get('actual_received_kg')}),'content_hash':proof['content_hash'],'version':row.version})
     db.flush();return record(row)
 
 
@@ -276,7 +315,22 @@ def record(row):
         'movement_id','snapshot','created_by','created_at','issued_by','issued_at','received_by','received_at','issue_signature','receipt_signature']}
     for key in ['issue_signature','receipt_signature']:
         if value[key]:value[key]={k:v for k,v in value[key].items() if k not in {'session','google_subject'}}
+    snapshot=value.get('snapshot')
+    if isinstance(snapshot,dict) and snapshot.get('photos'):
+        value['snapshot']={**snapshot,'photos':[{k:v for k,v in p.items() if k!='data_ref'} for p in snapshot['photos']]}
     return encoded(value)
+
+
+def codes_of(db,rows):
+    """Mã BG_yymmdd_xx cho cả trang danh sách bằng một truy vấn (cùng quy tắc với code_of)."""
+    if not rows:return {}
+    days={r.created_at.date() for r in rows}
+    start=datetime.combine(min(days),datetime.min.time());end=datetime.combine(max(days),datetime.min.time())+timedelta(days=1)
+    seen={};codes={}
+    for identifier,created in db.execute(select(H.id,H.created_at).where(H.created_at>=start,H.created_at<end).order_by(H.created_at,H.id)):
+        seen[created.date()]=seen.get(created.date(),0)+1
+        codes[identifier]='BG_'+created.strftime('%y%m%d')+'_'+format(seen[created.date()],'02d')
+    return codes
 
 
 def listing(db,*,q='',state='',page=1,size=25):
@@ -284,7 +338,13 @@ def listing(db,*,q='',state='',page=1,size=25):
     if state:query=query.where(H.state==state)
     if q:query=query.where(or_(H.snapshot['official_code'].as_string().contains(q,autoescape=True),H.snapshot['receipt_id'].as_string().contains(q,autoescape=True)))
     total=db.scalar(select(func.count()).select_from(query.subquery()))
-    rows=db.scalars(query.order_by(H.created_at.desc(),H.id).offset((page-1)*size).limit(size))
-    return {'items':[{'id':r.id,'official_code':r.snapshot['official_code'],'receipt_id':r.snapshot['receipt_id'],
-        'quantity':str(r.quantity),'state':r.state,'version':r.version,'created_at':r.created_at} for r in rows],
+    rows=db.scalars(query.order_by(H.created_at.desc(),H.id).offset((page-1)*size).limit(size)).all()
+    codes=codes_of(db,rows)
+    def drive(r):
+        rec=r.snapshot.get('record') or {}
+        return {'drive_status':rec.get('drive_status'),'drive_stale':bool(rec.get('stale')),'drive_error':rec.get('drive_error') or '',
+            'drive_case_url':rec.get('drive_case_url') or '','drive_updated_at':rec.get('updated_at') or rec.get('syncing_at')}
+    return {'items':[{'id':r.id,'code':codes.get(r.id),'official_code':r.snapshot['official_code'],'receipt_id':r.snapshot['receipt_id'],
+        'quantity':str(r.quantity),'state':r.state,'version':r.version,'created_at':r.created_at,
+        'files':len(r.snapshot.get('photos') or []),'actual_received_kg':r.snapshot.get('actual_received_kg'),**drive(r)} for r in rows],
         'total':total,'page':page,'size':size}

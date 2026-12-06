@@ -65,6 +65,29 @@ class VersionInput(Input):
     note:str=Field(min_length=1,max_length=2000)
 
 
+class LeftoverInput(Input):
+    receipt_id:Key
+    action:Literal['return','transfer','none']
+    kg:Kg=Decimal(0)
+    measured_remaining_kg:Kg|None=None
+    target_run_id:Key|None=None
+    target_order_line_id:Key|None=None
+    standard_id:Key|None=None
+    note:str|None=Field(default=None,min_length=1,max_length=1000)
+
+    @model_validator(mode='after')
+    def check(self):
+        if self.action!='none' and self.kg<=0:raise ValueError('Số kg trả/chuyển phải lớn hơn 0.')
+        if self.action=='transfer':
+            if not self.target_run_id or not self.target_order_line_id:raise ValueError('Chuyển sang LSX khác cần LSX đích và CTĐH đích.')
+            if self.measured_remaining_kg is None or self.measured_remaining_kg<self.kg:raise ValueError('Kg kiểm đếm tại máy phải có và không nhỏ hơn số kg chuyển.')
+        return self
+
+
+class FinishInput(VersionInput):
+    leftovers:list[LeftoverInput]=Field(default_factory=list,max_length=100)
+
+
 class SetupInput(Input):
     id:Key=Field(default_factory=lambda:str(uuid4()))
     run_version:int=Field(ge=1,strict=True)

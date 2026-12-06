@@ -13,7 +13,7 @@ from app.modules.production.run_schemas import ShiftInput,VersionInput,SetupInpu
 from app.modules.qc.models import QualityCheck as QC
 from app.modules.production.sample_schemas import SampleVersion
 from app.modules.production.models import ProductionOrder as Run,ProductionSetup as Setup,FormingLog
-from app.modules.production.run_models import ShiftItem,DownstreamItem
+from app.modules.production.run_models import ShiftItem,ShiftMaterial,ProductionOrderItem,DownstreamItem
 from app.modules.production.planning_models import Machine
 from app.modules.production.calendar_settings import effective_week,read_default
 from app.modules.materials.inventory.handover_sources import source_contexts,source_hash
@@ -418,3 +418,72 @@ def history_item(row):
         except (TypeError,ValueError):item[key]=None
     if item['episode_action'] not in ('continue','close'):item['episode_action']=None
     return item
+
+
+def _num(value,digits=2):
+    try:
+        if value in (None,'null',''):return None
+        return round(float(value),digits)
+    except (TypeError,ValueError):return None
+
+
+def shift_list(db,q,machine_id,date_from,date_to,qc,page,size):
+    """Read-only paged list of shift diaries (one row per diary). JSON fields are extracted by path;
+    items/materials/QC are loaded in batches for the current page only."""
+    from app.modules.production import pending_service
+    fl=FormingLog;snap=fl.shift_snapshot;entry=snap['forming_entry_v1'];machine=release.machine_expression()
+    def num(expr):return expr.as_string()
+    query=select(fl.id,fl.version,fl.production_order_id.label('run_id'),Run.official_code.label('run_code'),Run.group_id,
+        machine.label('machine_id'),fl.shift_start,fl.shift_end,fl.good,fl.ng,fl.cavity,fl.speed,fl.film_pull,fl.sheet_weight,
+        fl.note,fl.setup_id,fl.staff_id,User.name.label('staff_name'),
+        num(snap['pure_seconds']).label('pure_seconds'),num(snap['setup_seconds']).label('setup_seconds'),
+        num(entry['time_breakdown']['break_seconds']).label('break_seconds'),
+        num(entry['episode_action']).label('episode_action'),num(entry['edit_reason']).label('edit_reason'),
+        entry['qc_evidence_ids'].label('qc_ids')
+    ).join(Run,Run.id==fl.production_order_id).outerjoin(User,User.id==fl.staff_id).where(snap.is_not(None))
+    if machine_id:query=query.where(machine==machine_id)
+    if date_from:query=query.where(fl.shift_end>=datetime.combine(date_from,time.min))
+    if date_to:query=query.where(fl.shift_end<datetime.combine(date_to+timedelta(days=1),time.min))
+    if q:
+        items=select(ProductionOrderItem.run_id).where(ProductionOrderItem.run_id==fl.production_order_id,or_(
+            ProductionOrderItem.order_line_id.contains(q,autoescape=True),ProductionOrderItem.product_id.contains(q,autoescape=True),
+            ProductionOrderItem.snapshot['name'].as_string().contains(q,autoescape=True)))
+        query=query.where(or_(fl.id.contains(q,autoescape=True),Run.official_code.contains(q,autoescape=True),
+            machine.contains(q,autoescape=True),items.exists()))
+    if qc=='missing':
+        valids=[select(QC.id).where(QC.check_type==t,func.json_contains(entry['qc_evidence_ids'],func.json_quote(QC.id)),
+            func.coalesce(QC.form_data[samples.SAMPLE]['state'].as_string(),'')!='cancelled').exists() for t in pending_service.SHIFT_QC_TYPES]
+        query=query.where(or_(entry['qc_evidence_ids'].is_(None),*[~v for v in valids]))
+    total=db.scalar(select(func.count()).select_from(query.with_only_columns(fl.id).order_by(None).subquery()))
+    rows=[dict(r) for r in db.execute(query.order_by(fl.shift_end.desc(),fl.id).offset((page-1)*size).limit(size)).mappings()]
+    ids=[r['id'] for r in rows];run_ids={r['run_id'] for r in rows}
+    items={i:[] for i in ids};materials={i:[] for i in ids}
+    if ids:
+        names={(r.run_id,r.order_line_id):(r.product_id,r.name) for r in db.execute(select(ProductionOrderItem.run_id,
+            ProductionOrderItem.order_line_id,ProductionOrderItem.product_id,
+            ProductionOrderItem.snapshot['name'].as_string().label('name')).where(ProductionOrderItem.run_id.in_(run_ids)))}
+        run_of={r['id']:r['run_id'] for r in rows}
+        for i in db.execute(select(ShiftItem.log_id,ShiftItem.order_line_id,ShiftItem.good_qty,ShiftItem.ng_qty)
+                .where(ShiftItem.log_id.in_(ids)).order_by(ShiftItem.log_id,ShiftItem.order_line_id)):
+            product_id,name=names.get((run_of[i.log_id],i.order_line_id),(None,None))
+            items[i.log_id].append({'order_line_id':i.order_line_id,'product_id':product_id,'product_name':name or product_id,
+                'good':_num(i.good_qty),'ng':_num(i.ng_qty)})
+        for m in db.execute(select(ShiftMaterial.log_id,ShiftMaterial.receipt_id,ShiftMaterial.consumed_kg,ShiftMaterial.closing_kg)
+                .where(ShiftMaterial.log_id.in_(ids)).order_by(ShiftMaterial.log_id,ShiftMaterial.receipt_id)):
+            materials[m.log_id].append({'receipt_id':m.receipt_id,'consumed_kg':_num(m.consumed_kg),'closing_kg':_num(m.closing_kg)})
+    status=pending_service.shift_qc_status(db,{r['id']:[i for i in (r['qc_ids'] or []) if isinstance(i,str)] if isinstance(r['qc_ids'],list) else [] for r in rows})
+    out=[]
+    for r in rows:
+        start,end=r['shift_start'],r['shift_end']
+        evidence,missing=status[r['id']]
+        out.append({'id':r['id'],'version':r['version'],'run_id':r['run_id'],'run_code':r['run_code'],'group_id':r['group_id'],
+            'machine_id':r['machine_id'],'shift_start':start,'shift_end':end,
+            'duration_seconds':int((end-start).total_seconds()) if start and end else None,
+            'items':items[r['id']],'good':_num(r['good']),'ng':_num(r['ng']),'cavity':r['cavity'],
+            'speed':_num(r['speed']),'film_pull':_num(r['film_pull']),'sheet_weight':_num(r['sheet_weight']),
+            'pure_seconds':_num(r['pure_seconds']),'setup_seconds':_num(r['setup_seconds']),'break_seconds':_num(r['break_seconds']),
+            'materials':materials[r['id']],'consumed_kg':_num(sum(m['consumed_kg'] or 0 for m in materials[r['id']])) if materials[r['id']] else None,
+            'episode_action':r['episode_action'] if r['episode_action'] in ('continue','close') else None,
+            'note':r['note'],'edit_reason':r['edit_reason'],'staff_id':r['staff_id'],'staff_name':r['staff_name'],
+            'setup_id':r['setup_id'],'qc_evidence':evidence,'qc_missing':missing})
+    return {'items':out,'total':total,'page':page,'size':size}

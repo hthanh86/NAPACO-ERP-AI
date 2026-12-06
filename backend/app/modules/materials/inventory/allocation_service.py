@@ -389,7 +389,9 @@ def transfer(db,user,identifier,data,*,handover=None):
         extra={'measured_remaining_kg':str(data.measured_remaining_kg)})
     # A transfer is an atomic confirmed return + reservation + issue of the same receipt.
     allocation=reserve(db,user,SimpleNamespace(receipt_id=old.receipt_id,order_line_id=data.order_line_id,
-        standard_id=data.standard_id,kg=data.kg,note=data.note))
+        standard_id=data.standard_id,kg=data.kg,note=data.note,
+        # Cảnh báo IQC (K5) đã được người cấp xác nhận khi ký phiếu chuyển (handover_service.sign); cảnh báo đơn vị không chặn.
+        confirm_warnings=True))
     from app.modules.production.run_service import transfer_binding
     transfer_binding(db,data.production_order_id,allocation['id'],data.kg)
     result=issue(db,user,allocation['id'],SimpleNamespace(version=1,kg=data.kg,

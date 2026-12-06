@@ -53,7 +53,8 @@ def draft(c,kg=10):
 def signature(c,doc,role,*,user=None,request=None,signer_name=None):
     user=user or c.user;request=request or c.request
     data=HandoverSign(version=doc['version'],role=role,signature=[[(.1,.2),(.3,.5),(.8,.4)]],
-        signer_name=signer_name or ('Trần Thị Nhận' if role=='receipt' else 'Nguyễn Văn Cấp'))
+        signer_name=signer_name or ('Trần Thị Nhận' if role=='receipt' else 'Nguyễn Văn Cấp'),
+        acknowledge_iqc=role=='issue')  # K5: lô fixture chưa IQC nên người cấp phải xác nhận cảnh báo
     proof=service.confirm_signature(c.db,user,request,service.lock(c.db,doc['id'],doc['version']),data)
     return data.model_copy(update={'confirmation':proof['confirmation']})
 

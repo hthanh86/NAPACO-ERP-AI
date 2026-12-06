@@ -370,10 +370,18 @@
   $('closeEvidence').onclick=()=>$('evidenceDialog').close();$('evidenceDialog').addEventListener('close',()=>{ $('evidenceFrame').src='about:blank';if(ctx)work(async()=>{pendingSave=null;await refreshContext(true);renderEpisodes();});});
   $('entryForm').onsubmit=e=>{e.preventDefault();work(save,true);};$('entryForm').addEventListener('input',()=>{pendingSave=null;});
   $('entryForm').addEventListener('invalid',event=>{const field=event.target.getAttribute('aria-label')||event.target.closest('label')?.firstChild?.textContent?.trim()||'Thông tin nhập';$('saveMessage').textContent=field+': '+event.target.validationMessage;$('saveMessage').hidden=false;},true);
-  $('cancelEntry').onclick=()=>{$('entry').hidden=true;ctx=null;pendingSave=null;};
+  $('cancelEntry').onclick=()=>{if(new URLSearchParams(location.search).get('edit_id')){location.assign('/production/runs');return;}$('entry').hidden=true;ctx=null;pendingSave=null;};
   $('historyPrev').onclick=()=>work(async()=>{if(historyPage>1){historyPage--;await loadHistory();}});$('historyNext').onclick=()=>work(async()=>{if(historyPage*25<historyTotal){historyPage++;await loadHistory();}});
   $('tabRunning').onclick=()=>{workTab='running';renderWork();};$('tabPlan').onclick=()=>{workTab='plan';renderWork();};
   $('closeJournal').onclick=()=>$('journal').close();$('editJournal').onclick=()=>work(async()=>{const selected=journal;$('journal').close();if($('machine').value!==selected.actual_machine_id){await machines();$('machine').value=selected.actual_machine_id;}await openEntry(selected.run_id,selected.id);});
   // Opening this dedicated page is the activation condition for the small machine catalog.
-  work(machines);
+  work(async()=>{await machines();
+    // Mở từ màn Lần chạy: /production/forming?edit_id=<nhật ký> → vào thẳng màn sửa nhật ký đúng máy/LSX.
+    const editParam=new URLSearchParams(location.search).get('edit_id');if(!editParam)return;
+    // Chế độ sửa: ẩn phần chọn máy/LSX và hướng dẫn ghi mới.
+    $('machine').closest('section').hidden=true;document.querySelectorAll('main > p:not(#message)').forEach(p=>p.hidden=true);
+    const target=await api('shifts/'+encodeURIComponent(editParam));
+    if(![...$('machine').options].some(o=>o.value===target.actual_machine_id))$('machine').append(new Option(target.actual_machine_id,target.actual_machine_id));
+    $('machine').value=target.actual_machine_id;await loadWork();await openEntry(target.run_id,target.id);$('entry').scrollIntoView({block:'start'});
+  });
 })();

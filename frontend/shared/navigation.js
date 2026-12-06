@@ -18,7 +18,7 @@
     const item = el('a', '', 'erp-module-link'); item.href = href;
     const mark = el('span', icon, 'erp-module-icon'); mark.setAttribute('aria-hidden', 'true');
     item.append(mark, el('span', label));
-    const current = location.pathname === '/users' || location.pathname.startsWith('/master/') || location.pathname.startsWith('/qc/') || location.pathname.startsWith('/production/')
+    const current = location.pathname === '/users' || location.pathname.startsWith('/master/') || location.pathname.startsWith('/qc/') || location.pathname.startsWith('/settings/') || location.pathname.startsWith('/production/')
       ? location.pathname : '/?view=' + (new URLSearchParams(location.search).get('view') || 'index');
     if (href === current) item.setAttribute('aria-current', 'page');
     return item;
@@ -69,13 +69,21 @@
           if (pending.textContent.includes('Nhật Ký Định Hình')) pending.replaceWith(link('Nhật ký định hình', '/production/forming', '✎'));
         }
       }
-      if (user.permissions.includes('PRODUCTION_EDIT')) (nav || sidebar).append(group('Kế hoạch', [['Định Hình','/production/schedule','▦'],['Bế Dán · Chưa triển khai','/production/be-dan','◫'],['Dữ liệu nền','/production/planning','⚙'],['Giờ làm / nghỉ mặc định','/production/calendar-settings','◷'],['Chuẩn bị nhựa','/production/materials','▤'],['Nhật ký định hình','/production/forming','✎'],['Lần chạy / nhật ký ca','/production/runs','▶']]));
+      if (user.permissions.includes('PRODUCTION_EDIT')) {
+        const diary = group('Nhật ký định hình', [['Tạo mới','/production/forming','✎'],['Danh sách','/production/runs','▤']]); diary.id = 'erpDiaryMenu';
+        if (location.pathname === '/production/forming' && new URLSearchParams(location.search).get('edit_id')) {
+          const links = diary.querySelectorAll('.erp-submenu-links a');
+          links[0].removeAttribute('aria-current'); links[1].setAttribute('aria-current', 'page'); diary.open = true;
+        }
+        const host = nav || sidebar;
+        const material = [...host.querySelectorAll(':scope > details')].find(item => item.querySelector('summary')?.textContent.includes('Nguyên Liệu'));
+        if (material) material.after(diary); else host.append(diary);
+        host.append(group('Kế hoạch', [['Định Hình','/production/schedule','▦'],['Bế Dán · Chưa triển khai','/production/be-dan','◫'],['Dữ liệu nền','/production/planning','⚙'],['Giờ làm / nghỉ mặc định','/production/calendar-settings','◷'],['Chuẩn bị nhựa','/production/materials','▤']]));
+      }
       const qcLinks = [];
-      if (['PRODUCTION_EDIT','QC_VIEW','QC_CREATE','QC_EDIT'].some(code => user.permissions.includes(code))) qcLinks.push(['Kiểm mẫu trước chạy','/production/samples','✓']);
+      if (['PRODUCTION_EDIT','QC_VIEW','QC_CREATE','QC_EDIT'].some(code => user.permissions.includes(code))) { qcLinks.push(['Kiểm mẫu trước chạy','/production/samples','✓']); qcLinks.push(['Cần bổ sung','/production/pending','!']); }
       if (user.permissions.includes('QC_CREATE')) qcLinks.push(['Tạo Phiếu QC','/qc/create','+']);
       if (['QC_VIEW','QC_CREATE','QC_EDIT'].some(code => user.permissions.includes(code))) qcLinks.push(['Tạo Phiếu NCR/CAPA','/qc/ncr','◇']);
-      if (user.permissions.includes('QC_VIEW')) qcLinks.push(['Danh sách QC','/qc/list','▤']);
-      if (user.permissions.includes('QC_TEMPLATE_MANAGE')) qcLinks.push(['Quản lý Template QC','/qc/templates','▦']);
       if (qcLinks.length) {
         const qc = el('details', '', 'erp-submenu'); qc.id = 'erpQcMenu'; qc.open = location.pathname.startsWith('/qc/') || location.pathname === '/production/samples';
         const summary = el('summary', '', 'erp-module-link erp-submenu-toggle');
@@ -86,6 +94,33 @@
       if (user.permissions.includes('USER_MANAGE')) {
         master.querySelector('.erp-submenu-links').prepend(link('User', '/users', '⚙'));
         if (location.pathname === '/users') master.open = true;
+      }
+      const recordLinks = [];
+      if (user.permissions.includes('QC_VIEW')) recordLinks.push(['QC','/qc/list','▤']);
+      if (['PRODUCTION_EDIT','MATERIAL_HANDOVER_ISSUE','FILM_RECEIVE_SIGN','MACHINE_RECEIVE_SIGN'].some(code => user.permissions.includes(code))) recordLinks.push(['Bàn giao NVL','/production/handovers','⇄']);
+      if (recordLinks.length) {
+        const qms = group('QMS', [['Hồ sơ','','▤']]); qms.id = 'erpQmsMenu';
+        const holder = qms.querySelector('.erp-submenu-links'); holder.replaceChildren();
+        const sub = el('details', '', 'erp-submenu'); sub.open = recordLinks.some(entry => entry[1] === location.pathname);
+        const head = el('summary', '', 'erp-module-link erp-submenu-toggle'); head.append(el('span','▤','erp-module-icon'), el('span','Hồ sơ'), el('span','','erp-submenu-chevron'));
+        const inner = el('div','','erp-submenu-links'); recordLinks.forEach(entry => inner.append(link(...entry))); sub.append(head, inner); holder.append(sub);
+        if (sub.open) qms.open = true;
+        (nav || sidebar).append(qms);
+      }
+      const settingLinks = [];
+      if (user.permissions.includes('USER_MANAGE')) settingLinks.push(['Thư mục gốc Drive','/settings/drive','☁']);
+      const settingQc = user.permissions.includes('QC_TEMPLATE_MANAGE') ? [['Quản lý Template QC','/qc/templates','▦']] : [];
+      if (settingLinks.length || settingQc.length) {
+        const setting = group('Setting', [...settingLinks, ...settingQc]); setting.id = 'erpSettingMenu';
+        const links = setting.querySelector('.erp-submenu-links');
+        if (settingQc.length) {
+          links.querySelector('a[href="/qc/templates"]')?.remove();
+          const sub = el('details', '', 'erp-submenu'); sub.open = location.pathname === '/qc/templates';
+          const head = el('summary', '', 'erp-module-link erp-submenu-toggle'); head.append(el('span','✓','erp-module-icon'), el('span','QC'), el('span','','erp-submenu-chevron'));
+          const inner = el('div','','erp-submenu-links'); inner.append(link(...settingQc[0])); sub.append(head, inner); links.append(sub);
+          if (sub.open) setting.open = true;
+        }
+        (nav || sidebar).append(setting);
       }
       panel.append(el('strong', user.name), el('span', user.email || user.id), el('span', user.google_connected ? 'Google Drive: đã kết nối' : 'Google Drive: chưa kết nối'));
       const google = el('a', user.google_connected ? 'Đổi tài khoản Google' : 'Kết nối Google Drive');

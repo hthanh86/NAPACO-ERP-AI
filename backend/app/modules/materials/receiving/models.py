@@ -19,3 +19,5 @@ class FilmReceipt(Base):
     iqc_id: Mapped[str] = mapped_column(String(500), default='')
     note: Mapped[str] = mapped_column(Text, default='')
     source: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Hồ sơ giao nhận có ký (migration 019); NULL = chưa ký.
+    handover_record: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)

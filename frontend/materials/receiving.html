@@ -30,7 +30,7 @@
     #message:empty { display: none; }
     [hidden] { display: none !important; }
   </style>
-<script src="/static/shared/number-round.js"></script></head>
+<script src="/static/shared/number-round.js"></script><script src="/static/shared/signer-name.js"></script><script src="/static/shared/party-sign.js"></script></head>
 <body class="erp-shell">
   <?!= renderOrderMenu_(appUrl, 'film-receive') ?>
   <main>
@@ -292,6 +292,17 @@
     renderDrafts();
     message('Đã lưu tạm ' + selected.id + '.');
   };
+  // Ký nhận màng sau khi lưu: tùy chọn, bỏ qua chỉ để lại cờ thiếu bằng chứng (không chặn nhập kho).
+  function signQueue(ids) {
+    const id = ids.shift();
+    if (!id || !window.PartySign) return;
+    const next = ids.length ? ' Còn ' + ids.length + ' phiếu nữa.' : '';
+    window.PartySign.open({
+      segment: 'film-receipts', id, title: 'Ký nhận màng · ' + id + (next ? ' ·' + next : ''),
+      roles: [{ role: 'deliver', label: 'Người giao (NCC) ký' }, { role: 'receive', label: 'Người nhận kho ký' }],
+      onClose: () => signQueue(ids)
+    });
+  }
   $('saveAll').onclick = () => {
     if (busy || !form.hidden || !drafts.size) return;
     token ||= crypto.randomUUID();
@@ -303,6 +314,7 @@
       token = null;
       renderDrafts();
       load('Đã lưu ' + result.ids.length + ' phiếu: ' + result.ids.join(', ') + '.');
+      signQueue(result.ids.slice());
     }).withFailureHandler(error => {
       setBusy(false);
       message(error.message, true);

@@ -19,6 +19,7 @@ Ngày lập: 02/12/2026. Nguồn: [BANG_TEST_CHUC_NANG.md](BANG_TEST_CHUC_NANG.m
 | K8 | Lưu thêm hash của PDF cuối cùng (ưu tiên thấp). |
 | K9 | Phiếu QC/mẫu: **tiêu chuẩn và phương pháp chỉ xem**, luôn lấy từ template đã duyệt (server bỏ qua giá trị client gửi). |
 | K10 | **Template chỉ xem:** ERP khóa file khi duyệt (nếu Drive cho phép). Muốn sửa template thì sửa **trực tiếp trên Drive**, ERP phát hiện file đổi → template tạm ngưng → quản lý đăng ký lại. Phiếu cũ giữ nguyên bản chụp. |
+| K11 | **Kg giao = kg nhận (chốt 05/12/2026).** Một phiếu giao nhận hoàn tất chỉ có **một** số lượng hai bên cùng xác nhận; không để tồn tại hai số khác nhau. Nhận **lớn hơn** giao: báo lỗi (đã làm). Nhận **ít hơn** giao: người nhận không được tự ý chốt, phải làm việc với người giao để xác nhận lại số kg; phần chênh lệch hoàn về kho. Chi tiết luồng ở mục **Pha 5b** bên dưới. |
 
 ### A2. Nhật ký sản xuất
 | Mã | Quyết định |
@@ -78,12 +79,13 @@ Quy ước (theo CLAUDE.md): mỗi pha nhỏ, giữ API contract, sửa backend 
 | 4 | **Kết thúc LSX khi còn nhựa dư**: chọn trả kho / chuyển LSX khác ngay trong hộp thoại; bỏ chặn số dư | N6 | Không | M |
 | 5 | **Giao nhận có ký + hồ sơ Drive**: ký nhận màng từ NCC; phiếu cấp, trả, chuyển có ký; PDF lên thư mục Drive chỉ định; ảnh tùy chọn; kg thực nhận; cảnh báo cấp lô NG/chưa IQC; mã quyền ký mới | K3–K6 | **Migration** (lưu ký nhận màng) + **quyền mới** | L |
 | 6 | **Cờ thiếu bằng chứng + "Cần bổ sung"**: nhật ký thiếu phiếu mẫu, ca thiếu nhật ký, giao nhận thiếu ảnh/kg; màn danh sách cho QC/quản lý (tính khi truy vấn, không lưu cờ) | K7 | Không | M |
+| 5b | **Xử lý chênh lệch giao – nhận** (làm tiếp sau Pha 5): trạng thái "Chờ xác nhận chênh lệch", người giao ký xác nhận số mới, cập nhật số lượng phiếu, hoàn phần chênh lệch về kho | K11 | **Đổi trạng thái phiếu + giao dịch kho (hoàn kho) + quyền ký xác nhận** | M–L |
 | 7 | **Kế hoạch**: bản đầu ngày + bản thay đổi kèm lý do; nút "Cập nhật theo thực tế" | P1, P2 | Không (tái dùng chốt đầu ngày và so sánh sẵn có) | M |
 | 8 | **Truy xuất ngược/xuôi** theo lô NVL → LSX → nhật ký hút | T2, T3 | Không | M |
 | 9 | **Tồn kho + menu**: cột Đã giữ/Đã cấp/Khả dụng, nút Giữ/Cấp; thêm handovers vào menu; gộp lịch; ẩn Bế Dán | T1, T6 | Không | S–M |
 | 10 | **Lô thành phẩm + nhập kho TP + tem** | T4, T5 | Migration | L, **chờ spec cắt/ép biên** |
 
-**Thứ tự đề xuất:** 1 → 2 → 3 → 4 → 6 → 5 → 7 → 8 → 9 → 10. Lý do: pha 1 là nền cho mọi chữ ký; pha 2 sửa lỗ hổng nghiêm trọng nhất; pha 3–4 là việc hằng ngày của kỹ thuật; pha 5 lớn và cần duyệt migration nên làm sau khi các pha không cần duyệt xong. Bạn có thể đổi thứ tự.
+**Thứ tự đề xuất:** 1 → 2 → 3 → 4 → 6 → 5 → **5b** → 7 → 8 → 9 → 10. (Tình trạng 05/12/2026: pha 1–6 đã làm; 5b là phần còn lại của giao nhận; 7–10 chưa làm.) Lý do: pha 1 là nền cho mọi chữ ký; pha 2 sửa lỗ hổng nghiêm trọng nhất; pha 3–4 là việc hằng ngày của kỹ thuật; pha 5 lớn và cần duyệt migration nên làm sau khi các pha không cần duyệt xong. Bạn có thể đổi thứ tự.
 
 ### Cách bạn xác nhận từng pha (test tay, không cần tôi chạy)
 | Pha | Kịch bản gợi ý |
@@ -94,8 +96,34 @@ Quy ước (theo CLAUDE.md): mỗi pha nhỏ, giữ API contract, sửa backend 
 | 4 | LSX còn 20 kg nhựa dư → bấm Kết thúc → chọn trả kho (phiếu trả chờ kho) hoặc chuyển LSX khác. |
 | 5 | Nhận màng từ NCC → ký → PDF xuất hiện trong thư mục Drive đã chọn; cấp lô NG → có cảnh báo và người cấp xác nhận. |
 | 6 | Ca máy có phân công nhưng không có nhật ký → xuất hiện trong "Cần bổ sung". |
+| 5b | Cấp 55 kg, người nhận nhập thực nhận 50 kg → phiếu "Chờ xác nhận chênh lệch", chưa dùng được cho sản xuất; người giao ký xác nhận 50 kg → phiếu đã nhận 50 kg, kho nhận lại 5 kg, số dư LSX đúng; nhập thực nhận 60 kg → báo lỗi. |
 | 7 | Nhật ký "Kết thúc" sớm hơn kế hoạch → bấm "Cập nhật theo thực tế" → kế hoạch đổi; nhật ký "Tiếp tục" → kế hoạch giữ nguyên. |
 | 8 | Nhập một mã lô NVL → thấy các LSX và nhật ký đã dùng; nhập LSX → thấy lô NVL, NCC, IQC. |
+
+### Pha 5b — Xử lý chênh lệch giao – nhận (đã chốt hướng, chưa làm)
+
+**Vấn đề hiện tại (sau Pha 5):** phiếu bàn giao có hai số: `quantity` (kg giao, đã trừ kho lúc ký cấp, là số kho và nhật ký sản xuất dùng) và `snapshot.actual_received_kg` (kg thực nhận, chỉ là bằng chứng). Hai số được phép lệch; nếu lệch thì sản xuất vẫn tính theo số giao và không ai chịu trách nhiệm phần chênh lệch. Phiếu đã ký cấp không hủy/sửa số lượng được (chỉ hủy được phiếu nháp) nên chưa có cách thống nhất lại số kg. Hiện đã chặn nhận > giao.
+
+**Luồng đề xuất:**
+1. Người nhận nhập kg thực nhận khi ký nhận.
+2. Bằng kg giao: hoàn tất như hiện nay.
+3. Nhỏ hơn kg giao: phiếu sang trạng thái mới **"Chờ xác nhận chênh lệch"** (chưa tính là đã nhận; phần NVL chưa dùng được cho sản xuất, như trạng thái chờ nhận hiện tại).
+4. Người giao xem chênh lệch, ký xác nhận số mới (hoặc từ chối để người nhận cân lại).
+5. Hai bên thống nhất: cập nhật `quantity` = số đã thống nhất, **phần chênh lệch tự hoàn về kho** (một giao dịch kho kèm truy vết tới phiếu), phiếu sang `received`.
+6. Lớn hơn kg giao: báo lỗi (đã làm).
+
+**Việc cần làm khi tới pha:**
+- Trạng thái mới và chuyển trạng thái trong `handover_service` (ký nhận, ký xác nhận chênh lệch, từ chối); cập nhật listing, màn hình phiếu và danh sách.
+- Giao dịch hoàn kho phần chênh lệch: dùng luồng trả/điều chỉnh sẵn có trong `allocation_service` (`return_limit`, quyền kho, sổ `film_movements`); nguyên tử với việc đổi số lượng phiếu.
+- Chữ ký: hai bên ký trên số đã thống nhất (hash nội dung gồm số kg mới); lưu lịch sử chênh lệch (số giao ban đầu, số nhận, ai xác nhận, lúc nào) trong snapshot và audit.
+- Quyền: ai được ký xác nhận chênh lệch (người giao: `MATERIAL_HANDOVER_ISSUE`), người duyệt ngoại lệ nếu cần — **cần người dùng duyệt**.
+- Phiếu in/PDF hiện số giao ban đầu và số đã thống nhất khi có chênh lệch; "Cần bổ sung" (Pha 6) coi phiếu chờ xác nhận chênh lệch là việc cần xử lý.
+- Dữ liệu cũ đã nhận với kg thực nhận ≠ kg giao: quyết định cách đối soát (chỉ cảnh báo hay xử lý hàng loạt).
+- Test: nhận bằng/nhỏ hơn/lớn hơn; từ chối; hoàn kho đúng số; tồn kho và số dư LSX sau xử lý.
+
+**Câu hỏi còn mở (cần người dùng quyết định trước khi làm):**
+- Phần chênh lệch **hoàn kho** hay **ghi hao hụt**? (đang đề xuất hoàn kho.)
+- **Số cuộn:** phiếu bàn giao hiện chỉ có kg; số cuộn chỉ có ở phiếu nhập màng (`film_receipts.rolls`). Có cần thêm số cuộn giao / số cuộn nhận vào phiếu bàn giao và đưa vào kiểm tra chênh lệch không? Nếu có: thêm cột/JSON, kiểm tra cuộn nhận ≤ giao, hiển thị trên phiếu.
 
 ### Rủi ro cần biết
 - **Bỏ Google proof khỏi chữ ký** làm giảm độ tin cậy danh tính (ai đăng nhập cũng gõ tên được). Bạn đã chấp nhận, có thể siết lại bằng PIN từng người sau này nếu phát sinh sự cố.

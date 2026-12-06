@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cần bổ sung</title>
+<link rel="stylesheet" href="/static/auth/users.css"><link rel="stylesheet" href="/static/shared/navigation.css?v=fixed-rail-14"><link rel="stylesheet" href="/static/production/planning.css">
+<script defer src="/static/shared/navigation.js?v=diary-menu-1"></script><script defer src="/static/production/pending.js?v=pending1"></script>
+<style>.table-wrap{overflow-x:auto;max-width:100%}.table-wrap table{min-width:760px}td,th{padding:10px;text-align:left;vertical-align:top}#filters{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}#filters label{display:flex;flex-direction:column;gap:4px;min-width:150px}.tag{display:inline-block;margin:0 4px 4px 0;padding:2px 8px;border:1px solid #b45309;border-radius:999px;color:#92400e;background:#fffbeb;font-size:.9em;white-space:nowrap}#message.error{color:#b91c1c}footer{display:flex;flex-wrap:wrap;gap:12px;align-items:center}</style></head>
+<body><main><h1>Cần bổ sung</h1>
+<p>Các nhật ký, phiếu bàn giao còn thiếu bằng chứng (mẫu QC, ảnh, kg thực nhận, nhật ký ca). Bấm "Mở" để sang màn liên quan và bổ sung.</p>
+<form id="filters"><label>Loại<select id="type"><option value="">Tất cả</option></select></label><label>Từ ngày<input id="from" type="date"></label><label>Đến ngày<input id="to" type="date"></label><button id="search">Tìm</button></form>
+<p id="message" role="status">Bấm Tìm để tải danh sách.</p>
+<div class="table-wrap"><table><thead><tr><th>Loại</th><th>Mã tham chiếu</th><th>Ngày</th><th>Thiếu</th><th>Chi tiết</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<footer><button id="prev" type="button" disabled>← Trước</button><span id="count"></span><button id="next" type="button" disabled>Sau →</button></footer>
+</main></body></html>

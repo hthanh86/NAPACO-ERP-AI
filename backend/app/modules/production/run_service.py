@@ -267,7 +267,11 @@ def change_state(db,user,identifier,data,start=False,*,preview=False,require_sam
                 FilmMovement.kind=='TRẢ NVL',FilmMovement.receiver_id=='').limit(1)):
             fail('Còn phiếu trả NVL chờ kho xác nhận; hoàn tất bàn giao trước khi kết thúc LSX.',409)
         if any(s['movements'] for s in context['sources']):fail('Còn cấp/trả NVL chưa được ghi vào nhật ký; hãy ghi nhật ký trước khi kết thúc LSX.')
-        if any(D(lot['usable_kg'])!=ZERO or D(lot['legacy_accounting_kg'])!=ZERO for lot in context['lots']):
+        # Only the finish payload carrying `leftovers` (FinishInput) may end with leftover resin; other callers keep the old guard.
+        leftover_audit=None
+        if hasattr(data,'leftovers'):
+            if not preview:leftover_audit=process_leftovers(db,user,run,context,data.leftovers or [])
+        elif any(D(lot['usable_kg'])!=ZERO or D(lot['legacy_accounting_kg'])!=ZERO for lot in context['lots']):
             fail('NVL còn số dư hoặc chưa đối soát theo lô; trả/chuyển và chốt nhật ký trước khi kết thúc LSX.',409)
         if not preview:run.status=ENDED
     if preview:return {'id':run.id,'version':run.version}
@@ -277,8 +281,70 @@ def change_state(db,user,identifier,data,start=False,*,preview=False,require_sam
         from app.modules.production.release_service import now
         for a in db.scalars(select(ProductionAssignment).where(ProductionAssignment.run_id==run.id,
                 ProductionAssignment.stage=='forming',ProductionAssignment.ended_at.is_(None))):a.ended_at=now()
-    material.audit(db,user,'PRODUCTION_RUN_START' if start else 'PRODUCTION_RUN_END',run.id,{'note':data.note,'version':run.version})
+    details={'note':data.note,'version':run.version}
+    if not start:details.update(leftover_audit or {})
+    material.audit(db,user,'PRODUCTION_RUN_START' if start else 'PRODUCTION_RUN_END',run.id,details)
     db.flush();return detail(db,identifier)
+
+
+def process_leftovers(db,user,run,context,leftovers):
+    """Handle leftover lots inside the finishing transaction by reusing the existing
+    return (allocation_service.request_return) and transfer-draft (handover_service.create_transfer) logic."""
+    from types import SimpleNamespace
+    lots={l['receipt_id']:l for l in context['lots']}
+    seen=set();actions=[];handled=set()
+    for item in leftovers:
+        if item.receipt_id in seen:fail('Mỗi lô nhựa chỉ được chọn một cách xử lý khi kết thúc.')
+        seen.add(item.receipt_id)
+        lot=lots.get(item.receipt_id)
+        usable=D(lot['usable_kg']) if lot else ZERO
+        if item.action=='none':continue
+        if usable<=ZERO:fail('Lô '+item.receipt_id+' không có số dư để trả/chuyển.')
+        if item.kg>usable:fail('Số kg trả/chuyển của lô '+item.receipt_id+' vượt số dư '+str(usable)+' kg.',409)
+        if item.action=='transfer' and item.target_run_id==run.id:fail('LSX đích phải khác LSX đang kết thúc.')
+        actions.append((item,usable))
+    from app.modules.materials.inventory.allocation_models import AllocationMovement
+    from app.modules.materials.inventory import handover_service
+    result=[]
+    for item,usable in actions:
+        issues=list(db.scalars(select(FilmMovement).join(AllocationMovement,AllocationMovement.movement_id==FilmMovement.id)
+            .where(FilmMovement.production_order_id==run.id,FilmMovement.receipt_id==item.receipt_id,FilmMovement.kind=='CẤP NVL')
+            .order_by(FilmMovement.moved_at,FilmMovement.id)))
+        if not issues:fail('Lô '+item.receipt_id+' không có phiếu cấp có truy vết để trả/chuyển.',409)
+        balances=material.issue_balances(db,issues)
+        remaining=item.kg;parts=[];first=True
+        for source in issues:
+            if remaining<=ZERO:break
+            b=balances[source.id]
+            room=(b['at_machine_kg'] if b['at_machine_kg'] is not None else b['upper_kg'])-b['pending_return_kg']-D(handover_service.transfer_reserved(db,source.id))
+            part=min(remaining,room)
+            if part<=ZERO:continue
+            if item.action=='return':
+                r=material.request_return(db,user,source.id,SimpleNamespace(kg=part,note=data_note(item,'Trả kho khi kết thúc LSX')))
+            else:
+                measured=part+((item.measured_remaining_kg-item.kg) if first and item.measured_remaining_kg is not None and item.measured_remaining_kg>item.kg else ZERO)
+                r=handover_service.create_transfer(db,user,source.id,SimpleNamespace(kg=part,measured_remaining_kg=measured,
+                    order_line_id=item.target_order_line_id,standard_id=item.standard_id,production_order_id=item.target_run_id,
+                    note=data_note(item,'Chuyển LSX khác khi kết thúc LSX')))
+            parts.append({'id':r['id'],'kg':str(part)});remaining-=part;first=False
+        if remaining>ZERO:fail('Lô '+item.receipt_id+' không đủ số dư theo phiếu cấp để xử lý '+str(item.kg)+' kg.',409)
+        handled.add(item.receipt_id)
+        result.append({'receipt_id':item.receipt_id,'action':item.action,'kg':str(item.kg),'documents':parts,
+            'measured_remaining_kg':str(item.measured_remaining_kg) if item.measured_remaining_kg is not None else None})
+    untreated=[]
+    done={r['receipt_id']:D(r['kg']) for r in result}
+    for r,l in lots.items():
+        left=D(l['usable_kg'])-done.get(r,ZERO)
+        legacy=D(l['legacy_accounting_kg'])
+        if left>ZERO or legacy!=ZERO:
+            row={'receipt_id':r,'kg':str(max(left,ZERO))}
+            if legacy!=ZERO:row['legacy_accounting_kg']=str(legacy)
+            untreated.append(row)
+    return {'leftovers':result,'unhandled':untreated}
+
+
+def data_note(item,default):
+    return item.note or default
 
 
 def shift_context(db,identifier,exclude_log=None,until=None,*,readonly=False):

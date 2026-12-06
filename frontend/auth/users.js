@@ -24,7 +24,7 @@ function render(){
  const status=node('td',''),badge=node('span',u.active?'Hoạt động':'Đã khóa');badge.className='badge'+(u.active?'':' locked');status.append(badge);tr.append(status,node('td',u.google_connected?'Đã kết nối':'Chưa kết nối'));
  const actions=node('td','');if(u.role==='LOCAL_ADMIN'||u.id===data.self_id){actions.textContent=u.id===data.self_id?'Tài khoản hiện tại':'Quản trị local';}else{
  actions.append(button('Sửa / Phân quyền',()=>openEditor(u)),button('Reset mật khẩu',()=>{resetting=u;$('#passwordForm').reset();$('#passwordForm .error').textContent='';$('#passwordUser').textContent=u.name+' · '+u.id;$('#passwordDialog').showModal();}),button(u.active?'Khóa':'Mở khóa',async()=>{
- if(!confirm((u.active?'Khóa và thu hồi mọi phiên đăng nhập của ':'Mở khóa cho ')+u.name+'?'))return;
+ if(!await window.NapacoDialog.confirm({title:u.active?'Khóa tài khoản?':'Mở khóa tài khoản?',message:(u.active?'Khóa và thu hồi mọi phiên đăng nhập của ':'Mở khóa cho ')+u.name+'?',confirmText:u.active?'Khóa tài khoản':'Mở khóa',tone:u.active?'danger':'info'}))return;
  await api('/api/admin/users/'+encodeURIComponent(u.id)+'/'+(u.active?'disable':'enable'),'POST');await load();$('#message').textContent='Đã cập nhật trạng thái.';
  }));}tr.append(actions);$('#rows').append(tr);}
  if(!users.length){const td=node('td','Không có người dùng phù hợp.');td.colSpan=6;const tr=node('tr','');tr.append(td);$('#rows').append(tr);}$('#count').textContent='Trang '+userPage+' · '+data.total+' người dùng';
@@ -46,7 +46,7 @@ function matrixStatus(){$('#saveMatrix').disabled=!matrixChanges.size||savingMat
 $('#discardMatrix').onclick=()=>{matrixChanges.clear();renderRoles();};
 $('#saveMatrix').onclick=async()=>{
  if(!matrixChanges.size||savingMatrix)return;
- if(!confirm('Lưu '+matrixChanges.size+' ô quyền? Thay đổi áp dụng cho tất cả nhân viên thuộc các vai trò này và thu hồi phiên đăng nhập của họ.'))return;
+ if(!await window.NapacoDialog.confirm({title:'Lưu '+matrixChanges.size+' thay đổi phân quyền?',message:'Thay đổi áp dụng cho tất cả nhân viên thuộc các vai trò này và thu hồi phiên đăng nhập của họ.',confirmText:'Lưu phân quyền',tone:'warn'}))return;
  savingMatrix=true;matrixStatus();for(const input of document.querySelectorAll('.permission-matrix input'))input.disabled=true;
  try{await api('/api/admin/permissions','PUT',{changes:[...matrixChanges.values()]});matrixChanges.clear();await load();$('#message').textContent='Đã lưu ma trận quyền. Nhân viên thuộc vai trò thay đổi cần đăng nhập lại.';}
  catch(e){$('#message').textContent=e.message;}

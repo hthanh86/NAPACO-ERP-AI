@@ -28,6 +28,16 @@ def test_signature_identity_requires_signer_name_and_binds_session():
     assert signing.same_signer('nguyễn văn a ','NGUYỄN  VĂN A') and not signing.same_signer('A B','A C')
 
 
+def test_signer_name_nfc_and_format_characters():
+    nfd='Nguye\u0302\u0303n Va\u0306n A'  # decomposed
+    nfc='Nguy\u1ec5n V\u0103n A'
+    assert signing.same_signer(nfd,nfc) and signing.normalize_signer_name(nfd)==nfc
+    assert signing.same_signer('Nguyễn\u200b Văn A','Nguyễn Văn A') and signing.same_signer('A\u200bB','AB')
+    assert signing.normalize_signer_name('Tran\u200b Binh')=='Tran Binh'
+    with pytest.raises(HTTPException):signing.normalize_signer_name('\u200b\u200b')
+    assert signing.normalize_signer_name('  Lê   Văn B ')=='Lê Văn B' and not signing.same_signer('','\u200b')
+
+
 def test_confirmation_token_is_bound_to_signer_name(clients,monkeypatch):
     admin,_,conn=clients;row,_,_=stage(admin,monkeypatch);data=qc_payload(row,nvl(conn))
     data['mapped_form']['signature']=[[[.1,.1],[.8,.7]]]

@@ -1,6 +1,7 @@
 """Session-bound internal acknowledgements; never trust signer identity from the browser."""
 from datetime import datetime, timezone
 import json
+import unicodedata
 from uuid import uuid4
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
@@ -14,9 +15,15 @@ from app.core.performance import measure
 router = APIRouter()
 
 
+def clean_name(value):
+    """NFC + bỏ ký tự định dạng Unicode (Cf, vd U+200B) + gộp khoảng trắng."""
+    text=unicodedata.normalize('NFC',str(value or ''))
+    return ' '.join(''.join(c for c in text if unicodedata.category(c)!='Cf').split())
+
+
 def normalize_signer_name(value):
-    """Tên người ký thực tế (máy xưởng dùng chung 1 tài khoản): trim, gộp khoảng trắng, 2-80 ký tự."""
-    name=' '.join(str(value or '').split())
+    """Tên người ký thực tế (máy xưởng dùng chung 1 tài khoản): NFC, bỏ ký tự định dạng, trim, gộp khoảng trắng, 2-80 ký tự."""
+    name=clean_name(value)
     if not name:raise HTTPException(422,'Hãy nhập tên người ký')
     if len(name)<2 or len(name)>80 or any(ord(c)<32 or ord(c)==127 for c in name):
         raise HTTPException(422,'Tên người ký phải từ 2 đến 80 ký tự và không chứa ký tự điều khiển.')
@@ -25,7 +32,7 @@ def normalize_signer_name(value):
 
 def same_signer(left,right):
     """So khớp tên người ký không phân biệt hoa/thường, khoảng trắng thừa."""
-    fold=lambda v:' '.join(str(v or '').split()).casefold()
+    fold=lambda v:clean_name(v).casefold()
     return bool(fold(left)) and fold(left)==fold(right)
 
 

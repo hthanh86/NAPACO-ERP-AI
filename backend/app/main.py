@@ -31,10 +31,14 @@ app = FastAPI(title='Napaco ERP Local', version='0.2.0', docs_url=None, redoc_ur
 for router in (schedule_router, run_router, allocation_router, planning_router, orders_router, products_router, qc_templates_router, qc_template_runtime_router, qc_signing_router, qc_jobs_router, qc_router, auth_router, admin_router, master_router, compatibility_router, google_router, system_router):
     app.include_router(router)
 app.include_router(handover_router)
+from app.modules.drive_settings import router as drive_settings_router
+app.include_router(drive_settings_router)
 from app.modules.production.sample_api import router as sample_router
 app.include_router(sample_router)
 from app.modules.production.forming_api import router as forming_router
 app.include_router(forming_router)
+from app.modules.production.pending_api import router as pending_router
+app.include_router(pending_router)
 static = StaticFiles(directory=FRONTEND_ROOT)
 
 

@@ -16,5 +16,8 @@ PERMISSION_LABELS = {
     'QC_VIEW': 'Xem danh sách và chi tiết QC',
     'QC_CREATE': 'Tạo phiếu QC', 'QC_EDIT': 'Sửa phiếu QC',
     'QC_TEMPLATE_MANAGE': 'Quản lý Template QC',
+    'MATERIAL_HANDOVER_ISSUE': 'Ký cấp NVL cho sản xuất',
+    'FILM_RECEIVE_SIGN': 'Ký nhận màng từ nhà cung cấp',
+    'MACHINE_RECEIVE_SIGN': 'Ký nhận NVL nội bộ để chạy máy',
 }
 PERMISSION_CODES = set(LEGACY_CONFIG['PERMISSIONS'].values()) | set(PERMISSION_LABELS)
