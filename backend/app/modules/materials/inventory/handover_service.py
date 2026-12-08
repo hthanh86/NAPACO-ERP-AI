@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 from cryptography.fernet import InvalidToken
 from sqlalchemy import select,func,or_
+from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from app.auth.security import require
 from app.integrations.google.oauth import cipher
@@ -91,6 +92,16 @@ def bind_issue_source(db,user,a,run,kg):
 def create_issue(db,user,allocation_id,data):
     a=material.allocation_lock(db,allocation_id,data.version)
     run=active_run(db,data.production_order_id,a.order_line_id)
+    if data.top_up:
+        need=data.kg+reserved(db,a.id)-a.held_kg
+        if need>0:
+            try:material.ensure_available(db,{a.receipt_id:need},allow_unchecked=True)
+            except HTTPException as error:
+                if error.status_code!=409:raise
+                material.fail('Trong kho thực tế không còn nữa, kiểm tra lại rồi đổi số KG cấp = số KG giữ.',409)
+            before=a.held_kg;a.held_kg+=need;a.version+=1
+            material.audit(db,user,'MATERIAL_RESERVE_TOPUP',a.id,{'before_kg':str(before),'after_kg':str(a.held_kg),'reason':'Lấy thêm từ kho khi lập phiếu cấp'})
+            db.flush()
     bind_issue_source(db,user,a,run,data.kg)
     validate_issue(db,a,run,data.kg)
     row=H(id=str(uuid4()),run_id=run.id,allocation_id=a.id,mode='issue',quantity=data.kg,state='draft',version=1,

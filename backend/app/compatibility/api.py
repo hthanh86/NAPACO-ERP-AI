@@ -99,7 +99,8 @@ def execute(db,user,request,*,method=None,args=None,params=None,render=False,rev
     elif output.get('changed'):
         raise HTTPException(422,'Một thao tác đọc đã yêu cầu ghi dữ liệu; giao dịch bị chặn.')
     if method=='getFilmStock' and isinstance(result,dict) and isinstance(result.get('rows'),list):
-        from app.modules.materials.inventory.allocation_service import iqc_results
+        from app.modules.materials.inventory.allocation_service import iqc_results,enrich_stock_rows
+        enrich_stock_rows(db,result['rows'])
         iqc=iqc_results(db,[r.get('id') for r in result['rows'] if r.get('id')])
         for r in result['rows']:r['iqc']=iqc.get(r.get('id')) or ''
     if isinstance(result,str) and ('<html' in result.lower() or '<!doctype' in result.lower()):result=inject(result,state.revision)

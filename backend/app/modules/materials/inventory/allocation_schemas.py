@@ -38,6 +38,7 @@ class IssueInput(Input):
     production_order_id: Key
     kg: Kg
     note: str = Field('',max_length=1000)
+    top_up: bool = False
 
 
 class ReturnInput(Input):

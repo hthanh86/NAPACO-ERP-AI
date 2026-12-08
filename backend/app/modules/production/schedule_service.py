@@ -10,7 +10,7 @@ from app.modules.production import run_service as runs
 from app.modules.production.schedule_engine import calculate,requirements,ScheduleError
 from app.modules.production.schedule_schemas import JobPolicy,RunInput,ScheduleInput
 from app.modules.production.schedule_models import SchedulePlan,RunStop
-from app.modules.production.run_models import ProductionOrderItem as Item,RunMaterial,ShiftItem,ShiftMaterial,DownstreamItem
+from app.modules.production.run_models import ProductionOrderItem as Item,RunMaterial,ShiftItem,ShiftMaterial,DownstreamItem,ProductionAssignment
 from app.modules.production.models import ProductionOrder as Run,FormingLog,CuttingLog,EBLog
 from app.modules.production.planning_models import Machine,MachineCalendarException
 from app.modules.production.planning_service import available_windows,ZONE
@@ -58,6 +58,15 @@ def moved_config(run,move):
         **{k:p[k] for k in ['seconds_per_cycle','pull_mm','setup_minutes','sheet_weight_kg','waste_percent']},'note':move.note})
 
 
+def idle_open_runs(db,ids):
+    """Đợt đang mở nhưng chưa có nhật ký nào sau lúc xếp: chưa chạy thực tế nên không khóa quá khứ và gỡ được."""
+    idle=set()
+    for rid in ids:
+        started=db.scalar(select(func.max(ProductionAssignment.started_at)).where(ProductionAssignment.run_id==rid,ProductionAssignment.stage=='forming',ProductionAssignment.ended_at.is_(None)))
+        if started and not db.scalar(select(FormingLog.id).where(FormingLog.production_order_id==rid,FormingLog.shift_end>started).limit(1)):idle.add(rid)
+    return idle
+
+
 def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
     """Preview uses SELECT only. Save invokes this under the shared ERP write lock."""
     base=latest(db);version=base.version if base else 0
@@ -65,17 +74,23 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
     old_jobs={j['run_id']:j for j in (base.result.get('jobs',[]) if base else [])}
     actual_ids=set(db.scalars(select(FormingLog.production_order_id).where(FormingLog.production_order_id.in_(list(old_jobs))).distinct())) if old_jobs else set()
     past=set()
+    from app.modules.production import schedule_runs
+    episode=schedule_runs.episodes(db,[i for i in old_jobs if i in actual_ids])
+    idle_old=idle_open_runs(db,[i for i in actual_ids if i in old_jobs])
     for identifier,job in old_jobs.items():
         start=job.get('allocation_start') or next((span['start'] for span in [*job.get('setup_segments',[]),*job.get('forming_segments',[])]),None)
-        if identifier in actual_ids and start and datetime.fromisoformat(str(start))<planning_now:past.add(identifier)
+        # Closed episodes (rời máy) are not locked: the LSX may be planned again from now on, as a new assignment.
+        if identifier in actual_ids and start and datetime.fromisoformat(str(start))<planning_now and not episode[identifier]['closed'] and identifier not in idle_old:past.add(identifier)
     previous_policies={p['run_id']:JobPolicy.model_validate(p).model_dump(mode='json') for p in (base.request.get('jobs',[]) if base else [])}
     changed_policies={p.run_id for p in data.jobs if p.model_dump(mode='json')!=previous_policies.get(p.run_id)}
     edits={c.config.id for c in data.changes}|{m.run_id for m in data.moves}|set(data.unschedule)|changed_policies
-    if edits&past:material.fail('Kế hoạch này đã có nhật ký thực tế; không sửa phần đã thực hiện.',409)
+    # Open episode (nhật ký cuối 'continue'): phần đã chạy được giữ bởi engine (actual_end/has_actual);
+    # phần còn lại được sửa từ bây giờ. Vị trí hàng chờ của phần đã chạy vẫn được bảo vệ bên dưới.
     for policy in data.jobs:
         if policy.run_id in edits and policy.ready_at and policy.ready_at<planning_now:
             unchanged=policy.model_dump(mode='json')['ready_at']==(previous_policies.get(policy.run_id) or {}).get('ready_at')
-            if unchanged and policy.run_id in old_jobs and policy.run_id not in actual_ids:policy.ready_at=None
+            # Giờ cũ ở quá khứ không đổi: bỏ ghim, engine tự chạy tiếp từ bây giờ/sau phần thực tế.
+            if unchanged and policy.run_id in old_jobs:policy.ready_at=None
             else:material.fail('Kế hoạch không đặt giờ bắt đầu trong quá khứ. Nếu máy đã chạy sớm hơn, hãy ghi nhật ký thực tế đúng giờ.',422)
 
     if data.base_version!=version:material.fail('Kế hoạch đã thay đổi; tính thử lại với phiên bản mới.',409)
@@ -176,22 +191,33 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
     for config in configs:policies.setdefault(config.id,JobPolicy(run_id=config.id).model_dump())
     for identifier in policies:
         if identifier not in virtual:material.fail('Cấu hình lịch chứa lần chạy không tồn tại: '+identifier)
+    # Đợt đã đóng (rời máy): LSX không còn trên máy, được gỡ khỏi lịch để chờ xếp lại; nhật ký/NVL giữ nguyên.
+    assigned_runs=set(db.scalars(select(ProductionAssignment.run_id).where(ProductionAssignment.run_id.in_(list(virtual)),ProductionAssignment.stage=='forming').distinct())) if virtual else set()
+    open_runs=set(db.scalars(select(ProductionAssignment.run_id).where(ProductionAssignment.run_id.in_(list(virtual)),ProductionAssignment.stage=='forming',ProductionAssignment.ended_at.is_(None)).distinct())) if virtual else set()
+    closed_runs=assigned_runs-open_runs
+    idle_open=idle_open_runs(db,open_runs)
+    releasable=closed_runs|idle_open
     for identifier in data.unschedule:
         if identifier not in virtual:material.fail('Không tìm thấy lần chạy cần gỡ lịch.')
-        if virtual[identifier]['status']==runs.RUNNING:material.fail('Lần chạy đang chạy phải chốt/kết thúc hoặc giải phóng máy; không gỡ thực tế.')
+        if virtual[identifier]['status']==runs.RUNNING and identifier not in releasable:material.fail('Lần chạy đang chạy phải chốt/kết thúc hoặc giải phóng máy; không gỡ thực tế.')
         policies.pop(identifier,None)
     queue=[i for i in dict.fromkeys([*data.order,*((base.request.get('order',[])) if base else []),*policies]) if i not in data.unschedule]
     if base and past:
         old_order=base.request.get('order',[])
+        # LSX mới/xếp lại không được chèn trước phần đã chạy: đặt sau các lần chạy đã khóa trên cùng máy.
         for identifier in past & set(queue):
             machine=virtual[identifier]['machine_id']
-            before_old=[i for i in old_order[:old_order.index(identifier)] if i in original and original[i]['machine_id']==machine] if identifier in old_order else []
-            before_new=[i for i in queue[:queue.index(identifier)] if i in virtual and virtual[i]['machine_id']==machine]
+            extras=[i for i in queue[:queue.index(identifier)] if i in virtual and virtual[i]['machine_id']==machine and i not in old_order and i not in past]
+            if extras:queue=[i for i in queue if i not in extras]+extras
+        for identifier in past & set(queue):
+            machine=virtual[identifier]['machine_id']
+            before_old=[i for i in old_order[:old_order.index(identifier)] if i in original and original[i]['machine_id']==machine and i not in data.unschedule and i in past] if identifier in old_order else []
+            before_new=[i for i in queue[:queue.index(identifier)] if i in virtual and virtual[i]['machine_id']==machine and i in past]
             if before_old!=before_new:material.fail('Không được đảo vị trí hoặc chèn lần chạy làm thay đổi kế hoạch trong quá khứ.',409)
     if len(queue)>200:material.fail('Một bản lịch tối đa 200 lần chạy.')
     # Active runs cannot disappear from the authoritative schedule when recalculating.
     for r in virtual.values():
-        if r['status']==runs.RUNNING and r['id'] not in queue:
+        if r['status']==runs.RUNNING and r['id'] not in queue and r['id'] not in closed_runs and r['id'] not in data.unschedule:
             queue.append(r['id']);policies[r['id']]=JobPolicy(run_id=r['id']).model_dump()
     if len(queue)>200:material.fail('Một bản lịch tối đa 200 lần chạy.')
     stops={s.id:{'id':s.id,'run_id':s.run_id,'version':s.version,'at':aware(s.started_at),
@@ -326,7 +352,7 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
         r=virtual[identifier];r={**r,'policy':policies.get(identifier,JobPolicy(run_id=identifier).model_dump()),
             # A saved but unexecuted run is still future work, including the
             # second calculation after applying configs during save.
-            'future_only':identifier not in original or identifier in edits or (r['status']!=runs.ENDED and identifier not in last_end),
+            'future_only':identifier not in original or identifier in edits or identifier in idle_open or (r['status']!=runs.ENDED and identifier not in last_end),
             'has_actual':identifier in last_end,'actual_end':aware(last_end.get(identifier)),
             'streams':streams[identifier],'processed':processed[identifier]}
         if r['snapshot'].get('parameters',{}).get('planned_cycles_limit') is not None:
@@ -360,7 +386,7 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
             warnings.append({'code':'MACHINE_STOCK_AS_OF:'+identifier,'message':'Số dư tại máy là số chốt ca gần nhất cộng cấp/trả chưa chốt; phải đối chiếu trước khi chạy tiếp.','run_id':identifier})
         pending=sum((D(l['pending_handover_kg']) for l in material_contexts[identifier]['lots']),Decimal(0))
         if pending>0:warnings.append({'code':'PENDING_HANDOVER:'+identifier,'message':'Có NVL chờ ký nhận; chỉ là nguồn kế hoạch, chưa được dùng để ghi sản xuất.','run_id':identifier})
-        shortage=max(Decimal(0),needed-held-measured-pending)
+        shortage=max(Decimal(0),needed-measured)
         if shortage:
             warnings.append({'code':'MATERIAL_SHORTAGE:'+identifier,'run_id':identifier,'requires_confirmation':False,
                 'message':f'Thiếu {shortage} kg NVL cho kế hoạch. Vẫn được xếp lịch; phải bổ sung nguồn, cấp và ký nhận trước khi chạy thực tế.'})
@@ -369,8 +395,9 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
             'machine_balance_certainty':'last_closed_shift_plus_signed_receipts'}
         per_sheet=requirement['weight']*(1+requirement['waste']/100)
         capacity_known=bool(r['materials'] or material_contexts[identifier]['lots'] or position['sources'])
-        r['material']['max_plannable_sheets']=int((held+measured+pending)//per_sheet) if capacity_known else None
-        r['material']['capacity_basis']='bound_unissued_plus_signed_balance_plus_pending_handover'
+        # Chỉ tính NVL đã sẵn sàng tại máy (số dư máy gồm phần đã cấp/ký nhận); chưa cấp hoặc chưa ký nhận thì chưa tính.
+        r['material']['max_plannable_sheets']=int(measured//per_sheet) if capacity_known else None
+        r['material']['capacity_basis']='machine_balance_only'
         r['material']['sources']=[{**s,'accounted_kg':str(kg)} for s,kg in zip(position['sources'],source_kg)]
         stock_fingerprints.append([identifier,position,material_contexts[identifier]['lots']]);context_runs.append(r)
     stop_context=[]
@@ -386,7 +413,7 @@ def prepare(db,user,data,*,for_update=False,reason_view=None,planning_now=None):
         'actual_finished_qty':sum(e['quantity'] for e in final_actual[l.id]),
         'actual_finished_at':max((e['at'] for e in final_actual[l.id]),default=None)} for l in line_rows]}
     # tuple keys in runtime streams are not JSON keys; fingerprint their ordered pairs explicitly.
-    fingerprint={'request':data.model_dump(mode='json',exclude={'preview_hash','confirmations'}),'base':version,'reason_view':reason_view,
+    fingerprint={'request':data.model_dump(mode='json',exclude={'preview_hash','confirmations','change_reason'}),'base':version,'reason_view':reason_view,
         'planning_floor':planning_now if any(r.get('future_only') and not r['policy'].get('ready_at') for r in context_runs) else None,
         'runs':list(virtual.values()),'windows':windows,'default':read_default(db),'stops':list(stops.values()),
         'actual':actual,'logs':fingerprints,'stock':stock_fingerprints,
@@ -427,6 +454,11 @@ def save(db,user,data,*,reason_view=None):
     if missing:
         from fastapi import HTTPException
         raise HTTPException(409,detail={'code':'CONFIRMATION_REQUIRED','warnings':[w for w in outcome['warnings'] if w['code'] in missing]})
+    from app.modules.production import schedule_daily
+    reason=(getattr(data,'change_reason',None) or '').strip()
+    day_row=schedule_daily.get_day(db,schedule_daily.today())
+    if day_row and day_row.initial_plan_id and not reason:
+        material.fail('Ngày đã có bản đầu ngày; lưu bản thay đổi cần nhập lý do thay đổi (change_reason).',400)
     for end in data.end_runs:runs.change_state(db,user,end.run_id,end)
     exclusions={c.id for c in outcome['_configs']}|{e.run_id for e in data.end_runs}
     for config in outcome['_configs']:
@@ -466,7 +498,7 @@ def save(db,user,data,*,reason_view=None):
     from app.modules.production import schedule_daily
     plan=schedule_daily.mutable_plan(db)
     identifier=plan.id if plan else str(uuid4());version=data.base_version+1
-    values={'version':version,'request':encoded(canonical),'result':encoded(fresh['result']),
+    values={'version':version,'request':encoded({**canonical,**({'change_reason':reason} if reason else {})}),'result':encoded(fresh['result']),
         'source_hash':fresh['preview_hash'],'created_by':user.id,'context':encoded(fresh['_snapshot_context']),
         'created_at':datetime.utcnow()}
     if plan:

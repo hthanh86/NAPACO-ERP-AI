@@ -64,6 +64,26 @@ def iqc_results(db,receipt_ids):
     return result
 
 
+def enrich_stock_rows(db,rows):
+    """Add receipt_id/held_kg/issued_kg/available_kg to stock screen rows (one grouped query, additive only).
+
+    issued_kg = received - stock = net kg still out of warehouse (issued minus confirmed returns).
+    """
+    ids=[r['id'] for r in rows if r.get('id')]
+    held={}
+    if ids:
+        held={k:Decimal(str(v)) for k,v in db.execute(select(FilmReceipt.id,held_expression()).where(FilmReceipt.id.in_(ids)))}
+    for r in rows:
+        identifier=r.get('id')
+        stock=Decimal(str(r.get('stock') or 0));received=Decimal(str(r.get('received') or 0))
+        hold=held.get(identifier,ZERO)
+        r['receipt_id']=identifier
+        r['held_kg']=float(round(hold,2))
+        r['issued_kg']=float(round(max(received-stock,ZERO),2))
+        r['available_kg']=float(round(stock-hold,2))
+    return rows
+
+
 def receipt_balances(db,receipt_ids,exclude_ids=()):
     if not receipt_ids:return {}
     statement = (select(FilmReceipt.id,FilmReceipt.status,FilmReceipt.quantity,
@@ -209,10 +229,18 @@ def production_order(db,a,identifier):
     return order
 
 
+def movement_code(db,kind):
+    """MV_CAP_/MV_TRA_ + yymmdd_xx: số lớn nhất đã dùng trong ngày + 1 (gọi trong giao dịch đã khóa trạng thái chung)."""
+    prefix=('MV_CAP_' if kind=='CẤP NVL' else 'MV_TRA_')+datetime.now(ZoneInfo('Asia/Ho_Chi_Minh')).strftime('%y%m%d')+'_'
+    used=[int(i[len(prefix):]) for i in db.scalars(select(FilmMovement.id).where(FilmMovement.id.startswith(prefix,autoescape=True)))
+          if i[len(prefix):].isdigit()]
+    return prefix+format(max(used,default=0)+1,'02d')
+
+
 def new_movement(db,user,a,kg,kind,order_id,*,issue_id=None,mode='issue',transfer_id=None,note='',confirmed=False,extra=None):
     order=db.get(ProductionOrder,order_id)
     if order and order.run_snapshot:order.version+=1
-    movement=FilmMovement(id=('MV_CAP_' if kind=='CẤP NVL' else 'MV_TRA_')+str(uuid4()),
+    movement=FilmMovement(id=movement_code(db,kind),
         moved_at=datetime.now(ZoneInfo('Asia/Ho_Chi_Minh')).strftime('%Y-%m-%d %H:%M:%S'),
         kind=kind,production_order_id=order_id,receipt_id=a.receipt_id,quantity=kg,
         issuer_id=user.id,receiver_id=user.id if kind=='TRẢ NVL' and confirmed else '',

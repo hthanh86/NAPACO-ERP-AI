@@ -24,6 +24,21 @@ def grade_label(value):
     return f"{(number*100).normalize():f}%" if text.startswith('0.') and 0<number<1 else text
 
 
+def closed_episode_runs(db,run_ids):
+    """LSX có nhật ký thực tế nhưng không còn phân công định hình mở (đã 'Kết thúc đợt'): cần lập kế hoạch tiếp."""
+    ids=list(run_ids)
+    if not ids:return set()
+    from app.modules.production.models import FormingLog
+    from app.modules.production.run_models import ProductionAssignment as Assignment
+    logged=set(db.scalars(select(FormingLog.production_order_id).where(FormingLog.production_order_id.in_(ids),
+        FormingLog.shift_snapshot.is_not(None)).distinct()))
+    if not logged:return set()
+    assigned=set(db.scalars(select(Assignment.run_id).where(Assignment.run_id.in_(list(logged)),Assignment.stage=='forming').distinct()))
+    opened=set(db.scalars(select(Assignment.run_id).where(Assignment.run_id.in_(list(logged)),Assignment.stage=='forming',
+        Assignment.ended_at.is_(None)).distinct()))
+    return (logged&assigned)-opened
+
+
 def current_or_future_planned_lines(db):
     """Use the whole latest saved plan, regardless of the current UI filters."""
     from app.modules.production.schedule_models import SchedulePlan
@@ -46,6 +61,8 @@ def current_or_future_planned_lines(db):
         return job.get('status')=='unknown' and bool(
             horizon_end and horizon_end>moment or ready and ready>=moment)
     run_ids={job['run_id'] for job in jobs if job.get('machine_id') and has_current_or_future_slot(job)}
+    # Đợt đã đóng: các đoạn kế hoạch còn lại của bản cũ không phải lần chạy tương lai.
+    run_ids-=closed_episode_runs(db,run_ids)
     if not run_ids:return set()
     return set(db.scalars(select(ProductionOrderItem.order_line_id).join(ProductionOrder,
         ProductionOrder.id==ProductionOrderItem.run_id).where(
@@ -63,6 +80,7 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
         .join(Customer,Customer.id==Order.customer_id).outerjoin(Product,Product.id==OrderLine.product_id)
         .where(OrderLine.quantity>OrderLine.produced))
     if unscheduled_now:
+        query=query.where(Product.type=='1')  # Màn kế hoạch máy chỉ lấy hàng định hình (loại 1); loại Bế (2) không đưa vào.
         assigned=current_or_future_planned_lines(db)
         if assigned:query=query.where(OrderLine.id.not_in(assigned))
     if q:
@@ -94,6 +112,7 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
                     ProductionOrderItem.planned_qty>ProductionOrderItem.completed_qty,
                     ProductionOrder.status.in_(['Chưa chạy','Đang chạy']))).mappings():
                 existing_runs[member['order_line_id']].append(dict(member))
+    closed_runs=closed_episode_runs(db,{m['id'] for members in existing_runs.values() for m in members}) if unscheduled_now else set()
     allocations=db.scalars(select(Allocation).where(Allocation.order_line_id.in_(line_ids))).all()
     by_line=defaultdict(list)
     for a in allocations:by_line[a.order_line_id].append(a)
@@ -177,6 +196,10 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
         row['demand']=demand
         if unscheduled_now:
             row['existing_runs']=existing_runs[row['id']]
+            # Còn số lượng chưa sản xuất trong LSX đã 'Kết thúc đợt': nút 'Lập kế hoạch tiếp' trên cùng mã LSX.
+            cont=[m for m in existing_runs[row['id']] if m['id'] in closed_runs]
+            row['continuation']=bool(cont);row['continuation_run_id']=cont[0]['id'] if cont else None
+            row['continuation_runs']=[{'run_id':m['id'],'official_code':m['official_code'],'machine_id':m['machine_id']} for m in cont]
             row['material_description']=material_labels.get(selected[0].material_id) if selected else None
             row['free_stock_kg']=str(free_by_material.get(selected[0].material_id,0)) if selected else None
         all_holds=sum((a.held_kg for a in by_line[row['id']]),materials.ZERO)

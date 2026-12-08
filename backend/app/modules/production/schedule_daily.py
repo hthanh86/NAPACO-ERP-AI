@@ -1,6 +1,7 @@
 """Frozen daily initial plan and replaceable current update; caller owns ERP transaction."""
 from datetime import datetime,timezone
 from sqlalchemy import select
+from sqlalchemy.orm import object_session
 from app.modules.production.schedule_models import ScheduleDay,SchedulePlan
 from app.modules.production.planning_service import ZONE
 from app.modules.materials.inventory.allocation_service import fail,audit
@@ -17,8 +18,16 @@ def get_day(db,day,lock=False):
     return db.scalar(query.with_for_update() if lock else query)
 
 
+def update_reason(row):
+    """Reason stored in the current update plan's request JSON; None for the initial plan."""
+    if not row or not row.update_plan_id or row.update_plan_id==row.initial_plan_id:return None
+    session=object_session(row);plan=session.get(SchedulePlan,row.update_plan_id) if session else None
+    value=(plan.request or {}).get('change_reason') if plan else None
+    return value or None
+
+
 def metadata(row,day=None):
-    return {'date':row.day if row else day or today(),'version':row.version if row else 0,
+    return {'update_reason':update_reason(row),'date':row.day if row else day or today(),'version':row.version if row else 0,
         'initial_plan_id':row.initial_plan_id if row else None,'initial_closed_at':utc(row.initial_closed_at) if row else None,
         'initial_closed_by':row.initial_closed_by if row else None,'update_plan_id':row.update_plan_id if row else None,
         'updated_at':utc(row.updated_at) if row else None,'scope':SCOPE}
@@ -51,7 +60,7 @@ def update(db,user,plan,data):
         row.initial_plan_id=plan.id;row.initial_closed_at=datetime.now(timezone.utc).replace(tzinfo=None);row.initial_closed_by=user.id
         audit(db,user,'PRODUCTION_DAY_CLOSE',str(day),{'plan_id':plan.id,'basis':'first_save'})
     row.update_plan_id=plan.id;row.version+=1;row.updated_at=datetime.now(timezone.utc).replace(tzinfo=None);row.updated_by=user.id
-    audit(db,user,'PRODUCTION_DAY_UPDATE',str(day),{'plan_id':plan.id,'version':row.version})
+    audit(db,user,'PRODUCTION_DAY_UPDATE',str(day),{'plan_id':plan.id,'version':row.version,'change_reason':getattr(data,'change_reason',None)})
     db.flush();return metadata(row)
 
 

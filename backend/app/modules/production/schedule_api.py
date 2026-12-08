@@ -6,11 +6,11 @@ from sqlalchemy import select,func,inspect
 from app.core.database import get_db
 from app.modules.materials.inventory.allocation_api import access,write,KeyHeader
 from app.modules.materials.inventory.allocation_service import fail
-from app.modules.production.schedule_schemas import ScheduleInput,ScheduleSaveInput,CloseDayInput
+from app.modules.production.schedule_schemas import ScheduleInput,ScheduleSaveInput,CloseDayInput,SyncActualInput
 from app.modules.production.schedule_models import SchedulePlan
 from app.modules.production import schedule_service as service
-from app.modules.production import schedule_view
-from app.modules.production import schedule_daily,schedule_compare,schedule_actual
+from app.modules.production import schedule_view,schedule_runs
+from app.modules.production import schedule_daily,schedule_compare,schedule_actual,schedule_sync
 
 router=APIRouter(prefix='/api/production/schedule',tags=['production-schedule'])
 
@@ -114,6 +114,40 @@ def workspace(user=Depends(access),db=Depends(get_db),view=Depends(scope)):
 @router.post('/daily/close')
 def close_day(data:CloseDayInput,key:str=KeyHeader,user=Depends(access),db=Depends(get_db)):
     ready(db);return write(db,user,'production:day:close',data,key,lambda:schedule_daily.close(db,user,data))
+
+
+@router.post('/daily/sync-actual')
+def sync_actual(data:SyncActualInput,user=Depends(access),db=Depends(get_db)):
+    """Chỉ trả bản gợi ý (không ghi dữ liệu); người dùng nạp `request` thành bản nháp rồi lưu bằng /save."""
+    ready(db);return service.encoded(schedule_sync.sync(db,user,data))
+
+
+@router.get('/daily/day-view')
+def day_view(day:date,which:Literal['initial','update'],user=Depends(access),db=Depends(get_db),view=Depends(scope)):
+    """Xem lại kế hoạch đã lưu của một ngày (chỉ đọc), cùng cách hiển thị như màn điều hành. Ngày không lưu -> Gantt rỗng."""
+    ready(db)
+    if not view['start']:fail('Chọn khoảng thời gian cần xem.')
+    row=schedule_daily.get_day(db,day);column='initial_plan_id' if which=='initial' else 'update_plan_id'
+    pid=getattr(row,column) if row else None;from_day=None
+    if not pid:  # Ngày không lưu kế hoạch: hiển thị bản của ngày gần nhất trước đó (giống cách hôm nay lấy bản gần nhất)
+        Day=schedule_daily.ScheduleDay
+        previous=db.scalar(select(Day).where(Day.scope==schedule_daily.SCOPE,Day.day<day,getattr(Day,column).is_not(None)).order_by(Day.day.desc()).limit(1))
+        if previous:pid=getattr(previous,column);from_day=previous.day
+    plan=db.get(SchedulePlan,pid) if pid else None
+    if plan and not plan.context:fail('Bản lịch sử thiếu ngữ cảnh snapshot, không ghép dữ liệu hiện hành vào lịch sử.',409)
+    context=plan.context if plan else None
+    if not context:  # chưa từng có kế hoạch nào: Gantt rỗng, vẫn cần ngữ cảnh rỗng để dựng khung máy
+        anchor=db.scalar(select(SchedulePlan).where(SchedulePlan.context.is_not(None)).order_by(SchedulePlan.version).limit(1))
+        context=anchor.context if anchor else {'lines':{},'machines':[],'availability':{'machines':[]}}
+    workspace=schedule_view.project(db,plan.result if plan else None,plan.request if plan else {},plan.version if plan else 0,**view,frozen_context=context,read_only=True)
+    workspace['day']=schedule_daily.metadata(row,day);workspace['snapshot_id']=plan.id if plan else None
+    workspace['historical']={'day':day,'which':which,'empty':plan is None,'version':plan.version if plan else None,'from_day':from_day}
+    if which=='update':
+        segments=schedule_runs.day_actual(db,day,view.get('machine_id') or '')
+        workspace['result']['actual']=[{'reference':g['reference'],'run_id':g['run_id'],'stage':g['stage'],'start':g['start'],'end':g['end'],
+            'resources':g['resources'],'order_line_ids':g['order_line_ids'],'items':[],'updated_at':None} for g in segments]
+        for job in workspace['result']['jobs']:job['actual_segments']=[g for g in segments if g['run_id']==job['run_id']]
+    return service.encoded(workspace)
 
 
 @router.get('/daily/compare')

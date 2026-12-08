@@ -222,7 +222,12 @@ def machine_queue(db,machine_id,stage,page,size):
         rows=sorted(db.execute(ordered).all(),key=lambda row:rank.get(row[0].id,10**6))[(page-1)*size:page*size]
     else:rows=db.execute(ordered.offset((page-1)*size).limit(size)).all()
     first=min(rank.get(row[0].id,10**6) for row in rows) if rows else None
-    return {'items':[{'plan_rank':rank.get(r.id),'is_next':stage=='forming' and rank.get(r.id,10**6)==first,'run_id':r.id,'official_code':r.official_code,'run_version':r.version,'status':r.status,
+    # Phân công mở nhưng chưa có nhật ký trong đợt hiện tại = chưa chạy thực tế: hiển thị là kế hoạch (cùng định nghĩa idle_open_runs của lịch).
+    idle=set()
+    if stage=='forming' and rows:
+        from app.modules.production.schedule_service import idle_open_runs
+        idle=idle_open_runs(db,{row[0].id for row in rows if row[0].status=='Đang chạy'})
+    return {'items':[{'plan_rank':rank.get(r.id),'is_next':stage=='forming' and rank.get(r.id,10**6)==first,'run_id':r.id,'official_code':r.official_code,'run_version':r.version,'status':'Chưa chạy' if r.id in idle else r.status,
         'order_line_id':i.order_line_id,'product_id':i.product_id,'planned_qty':i.planned_qty,'completed_qty':i.completed_qty,
         'remaining_qty':remaining,'assignment_id':a.id,
         'machine_id':a.machine_id,'stage':a.stage} for r,i,a,remaining in rows],'total':total,'page':page,'size':size}

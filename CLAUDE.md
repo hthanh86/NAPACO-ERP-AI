@@ -185,6 +185,8 @@ Chỉ yêu cầu xác nhận khi cần. Tạm thời lược bỏ phần này v�
 - Mở rộng đáng kể phạm vi công việc.
 - Thay đổi logic nghiệp vụ chưa được người dùng chấp thuận.
 
+Khi người dùng đặt CÂU HỎI (hỏi nguyên nhân, "tại sao", "có phải...", "giải thích"): chỉ tra cứu và giải thích, KHÔNG sửa code. Giải thích xong, đề xuất các hướng sửa và hỏi người dùng chọn hướng nào; chỉ sửa khi người dùng báo sửa. Yêu cầu dạng lệnh ("sửa", "đổi", "thêm"...) thì làm như bình thường.
+
 ## 9. Quy tắc báo cáo
 
 Sau mỗi nhiệm vụ, báo cáo bằng tiếng Việt:
@@ -214,3 +216,12 @@ Khi các mục tiêu mâu thuẫn, tuân thủ thứ tự ưu tiên trên.
 - Nhật ký định hình phải đúng máy đang phân công; khoảng giờ không được trùng nhật ký của CTĐH khác trên cùng máy (trừ cùng nhóm chạy ghép), và không được trùng thời gian chính CTĐH đó đã chạy ở máy khác.
 - Tính nhu cầu/kế hoạch theo nhựa thực tế được cấp, không bắt buộc khớp vật liệu của định mức (định mức chỉ là tiêu chuẩn).
 - Số hiển thị và số nhập/lưu làm tròn tối đa 2 chữ số thập phân.
+
+## 12. Quản lý bug
+
+- Thư mục `bugs/`: `INDEX.md` (bảng tổng hợp) và mỗi bug một file `BUG-xxxx-<slug>.md` (mẫu: `bugs/_TEMPLATE.md`).
+- Khi người dùng báo lỗi: tra `bugs/INDEX.md` và grep `bugs/` theo module/từ khóa trước khi sửa.
+- Bug lặp lại hoặc có biểu hiện mới cùng nguyên nhân: ghi tiếp vào "Nhật ký phát hiện" của file cũ (đổi trạng thái `tái phát` nếu đã sửa). Nguyên nhân gốc khác: tạo bug mới, ghi "Liên quan".
+- Sau khi sửa: cập nhật file bug (nguyên nhân, file/hàm, dữ liệu đã đổi) và `INDEX.md`; trạng thái `đã sửa`. Chỉ đặt `đã xác nhận` khi người dùng báo test OK.
+- Báo cáo cuối nhiệm vụ nêu mã bug.
+- Khi sửa lỗi hoặc đổi hành vi màn Kế hoạch máy (`frontend/production/schedule.*`, backend `schedule_*`): dùng skill `napaco-sua-loi-man-ke-hoach` (`.claude/skills/napaco-sua-loi-man-ke-hoach/SKILL.md`) để tránh sửa nhiều vòng.

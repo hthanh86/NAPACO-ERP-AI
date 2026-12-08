@@ -338,6 +338,7 @@
     const data=await api('forming/history?'+params);if(selected!==runId)return;historyTotal=data.total;$('historyRows').replaceChildren();
     data.items.forEach(row=>{const duration=(Date.parse(zoned(local(row.shift_end)))-Date.parse(zoned(local(row.shift_start))))/1000,has=v=>v!=null&&Number.isFinite(Number(v));
       const card=node('div'),head=node('strong',row.id||'—'),parts=[`${row.machine_id||'Chưa rõ máy'}`,`${local(row.shift_start).replace('T',' ')} → ${local(row.shift_end).replace('T',' ')}`,`Tốt ${number(row.good)} / NG ${number(row.ng)} bìa`];
+      if(has(row.consumed_kg))parts.push('Tiêu hao '+kgText(row.consumed_kg)+' kg');
       if(has(row.pure_seconds))parts.push('Chạy thuần '+hhmm(Number(row.pure_seconds)));else if(Number.isFinite(duration))parts.push('Ghi nhận '+hhmm(duration));
       if(has(row.setup_seconds)&&Number(row.setup_seconds)>0)parts.push('Setup '+hhmm(Number(row.setup_seconds)));
       if(has(row.break_seconds)&&Number(row.break_seconds)>0)parts.push('Nghỉ '+hhmm(Number(row.break_seconds)));
@@ -355,6 +356,7 @@
     if(tb){box.append(node('p',`Chạy thuần ${hhmm(Number(tb.pure_seconds||0))} · Setup ${hhmm(Number(tb.setup_seconds||0))} · Nghỉ ${hhmm(Number(tb.break_seconds||0))}`));for(const row of tb.intervals||[])box.append(node('p',`${kindLabels[row.kind]||row.kind}: ${vnLocal(row.start).replace('T',' ')} → ${vnLocal(row.end).replace('T',' ')}`));}
     if(journal.snapshot.forming_entry_v1?.episode_action==='close')box.append(node('p','Sau nhật ký này: kết thúc đợt chạy.'));
     for(const item of journal.items)box.append(node('p',`${item.order_line_id}: tốt ${number(item.good)}, NG ${number(item.ng)}`));
+    if(journal.sources.length)box.append(node('p',`Tiêu hao trong lần chạy: ${kgText(journal.sources.reduce((t,s)=>t+Number(s.consumed_kg||0),0))} kg`));
     for(const source of journal.sources)box.append(node('p',`${source.receipt_id}: ${kgText(source.opening_kg)} + ${kgText(source.input_kg)} − ${kgText(source.output_kg)} − ${kgText(source.consumed_kg)} = ${kgText(source.closing_kg)} kg`));
     if(journal.setup_id){for(const check_type of ['QC ĐẦU CA','QC GIỮA CA','QC CUỐI CA']){const reference=journal.snapshot.forming_entry_v1?.qc_evidence?.find(e=>e.check_type===check_type);box.append(button('▤ '+check_type,()=>showEvidence(reference?{qc_id:reference.qc_id}:{setup_id:journal.setup_id,check_type,journal_id:journal.id})));}}
     $('editJournal').disabled=!journal.sample_basis&&!journal.snapshot.forming_entry_v1;$('journal').showModal();}

@@ -33,3 +33,22 @@
 .standard-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.standard-cards>button{display:block;min-height:85px;padding:14px;text-align:left;border:1px solid #bfdbfe;border-radius:10px;white-space:normal;background:#f8fbff}.milestone-help{margin:10px 0;color:#475569;font-size:13px}
 
 .waiting-search{flex-basis:100%;width:100%}.waiting-search input{width:100%;min-width:0}
+
+#confirmReasonLabel{display:block;margin-top:12px}#confirmReasonLabel input{width:100%;box-sizing:border-box;margin-top:4px}#confirmReasonLabel[hidden]{display:none}
+.sync-result{margin:12px 0;padding:12px 14px;background:#f0f7ff;border:1px solid #bfd6ee;border-left:4px solid #2675c5;border-radius:8px;font-size:13px}.sync-table{overflow:auto;margin-top:8px;max-height:260px}.sync-table table{width:100%;border-collapse:collapse;font-size:12px}.sync-table th,.sync-table td{padding:6px 8px;border-bottom:1px solid #dbe3ed;text-align:left;white-space:nowrap}.sync-table .sync-finished_early td:nth-child(2){color:#166534;font-weight:600}.sync-table .sync-finished_late td:nth-child(2){color:#9a3412;font-weight:600}.sync-table .sync-kept td{color:#64748b}
+
+.view-window{grid-template-columns:repeat(auto-fit,minmax(150px,max-content))}.view-window h2{font-size:16px;margin:0;grid-column:1/-1}.view-window .hint{grid-column:1/-1;margin:0}.view-window input[type=number]{max-width:110px}
+
+.run-bar.read-only{cursor:default;opacity:.8;border-style:solid;border-color:#7b8aa0}.run-bar.actual-half{height:26px;font-size:10px;padding:3px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.locked-until{position:absolute;width:0;border-left:2px dashed #b45309;z-index:4;pointer-events:none}.gantt-row.past-episode{background:#f4f6f9}.gantt-row.past-episode .row-title{color:#475569}
+.order-card.continuation{border-left:4px solid #169471}.continuation-badge{display:inline-block;margin:4px 0;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#14532d;font-size:12px;font-weight:600}
+
+.plan-actual-cell{display:flex;flex-direction:column;gap:4px;font-size:12px}.plan-actual-cell .plan-line::before,.plan-actual-cell .actual-line::before{display:inline-block;min-width:22px;margin-right:4px;font-size:10px;font-weight:700;color:#64748b}.plan-actual-cell .plan-line::before{content:'KH'}.plan-actual-cell .actual-line{color:#1f2937;font-weight:700}.plan-actual-cell .actual-line::before{content:'TT';color:#0f766e}
+
+.gantt-row.order-drop-before{box-shadow:inset 0 3px rgba(37,99,235,.45)}.gantt-row.order-drop-after{box-shadow:inset 0 -3px rgba(37,99,235,.45)}
+
+.actual-row{grid-column:1/-1;display:grid;grid-template-columns:190px 84px 180px 80px 150px;gap:8px;align-items:center;margin-top:4px;padding:3px 0;border-top:1px dashed #cbd5e1;font-size:12px;font-weight:700;color:#14532d}.actual-row .actual-label{font-size:10px;color:#64748b;text-transform:none}
+.schedule-tabs{display:flex;gap:4px;margin:12px 0 0;border-bottom:2px solid #dbe3ed;flex-wrap:wrap;align-items:flex-end}.schedule-tabs button{background:#edf2f8;color:#5b6f8a;border:1px solid #d0dcea;border-bottom:3px solid transparent;border-radius:8px 8px 0 0;padding:8px 16px;margin-bottom:-2px;font-weight:500;transition:background .15s,color .15s}.schedule-tabs button:hover:not(.active){background:#dbe7f5;color:#173a63;border-color:#9db6d3}.schedule-tabs button:focus-visible{outline:3px solid #f59e0b;outline-offset:1px}.schedule-tabs button.active{background:#245b93;color:#fff;font-weight:700;border-color:#245b93;border-bottom:4px solid #f59e0b;cursor:default;box-shadow:0 -2px 6px #245b9333}.tab-badge{margin:0 0 6px 8px;padding:4px 12px;border-radius:12px;font-size:12px;font-weight:600;background:#dcfce7;color:#166534;border:1px solid #86d3a3}.tab-badge.readonly{background:#fff3d6;color:#8a5a0b;border-color:#e8b95a}@media(max-width:650px){.schedule-tabs button{flex:1 1 45%;padding:8px 10px}.tab-badge{margin:6px 0;flex:1 0 100%;text-align:center}}
+.tab-notice{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0;padding:10px 14px;background:#fff7e6;border:1px solid #f0c36d;border-left:4px solid #d0871a;border-radius:8px;font-size:13px}
+.sync-reminders{margin:.25rem 0;font-size:.9em;color:#8a5a00}.sync-reminders p{margin:.1rem 0}
+
+.schedule-page .workspace.comparison-active,.schedule-page.schedule-waiting-collapsed .workspace.comparison-active{grid-template-columns:minmax(0,1fr)}

@@ -1,0 +1,16 @@
+[hidden]{display:none!important}
+.trace-page{max-width:1200px}.trace-head h1{font-size:28px}.trace-head p{max-width:75ch;margin:6px 0 0}
+.trace-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:20px}.trace-tabs .tab{background:#edf2f8;color:#294363;border:1px solid #d0dcea}.trace-tabs .tab[aria-selected=true]{background:#245b93;color:#fff;border-color:#245b93}
+.trace-page>section{margin-top:12px;padding:18px}
+.trace-form{display:flex;gap:12px;align-items:end;flex-wrap:wrap}.trace-form label{min-width:160px}.trace-form .grow{flex:1 1 280px}.trace-form button{height:42px;min-width:90px}
+#message[data-error=true]{color:#a32538}#message[data-error=false]{color:#245b43}
+.trace-result{display:grid;gap:16px}
+.trace-card{background:#fff;border:1px solid #dbe3ed;border-radius:10px;padding:16px;min-width:0}.trace-card h2{margin:0 0 4px;font-size:17px;overflow-wrap:anywhere}.trace-card h3{margin:16px 0 8px;font-size:14px}
+.trace-meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:#52627a;margin:4px 0 0}.trace-meta b{color:#17263f;font-weight:600}
+.trace-table{overflow:auto;border:1px solid #e0e6ef;border-radius:8px}.trace-table table{font-size:13px}.trace-table td,.trace-table th{padding:9px 10px}.trace-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-block;padding:3px 9px;border-radius:12px;background:#e7eefb;color:#1f4a8a;font-size:12px;overflow-wrap:anywhere}.chip small{display:inline;color:#52627a;margin:0 0 0 4px}
+.pill{display:inline-block;padding:3px 9px;border-radius:12px;font-size:12px;background:#e5eaf1;color:#334155}.pill.ok{background:#dcfce7;color:#166534}.pill.ng{background:#fee2e2;color:#991b1b}
+.trace-links{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:13px}.trace-links a{color:#2455a3}
+.trace-empty{padding:22px;text-align:center;color:#64748b;background:#fff;border:1px dashed #bccbdd;border-radius:10px}
+.trace-loading{padding:22px;text-align:center;color:#52627a}
+@media(max-width:650px){.trace-form label,.trace-form button{width:100%}.trace-tabs .tab{flex:1 1 100%;text-align:left}.trace-head h1{font-size:24px}}

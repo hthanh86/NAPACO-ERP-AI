@@ -115,6 +115,7 @@ class ScheduleInput(Input):
 class ScheduleSaveInput(ScheduleInput):
     preview_hash:str=Field(pattern='^[0-9a-f]{64}$')
     confirmations:list[str]=Field(default_factory=list,max_length=200)
+    change_reason:str|None=Field(None,max_length=500)
 
 
 class CloseDayInput(Input):
@@ -122,3 +123,9 @@ class CloseDayInput(Input):
     day_version:int=Field(ge=0,strict=True)
     plan_version:int=Field(ge=1,strict=True)
     note:str=Field(min_length=1,max_length=2000)
+
+
+class SyncActualInput(Input):
+    day_version:int=Field(ge=0,strict=True)
+    planning_day:date|None=None
+    note:str|None=Field(None,max_length=500)

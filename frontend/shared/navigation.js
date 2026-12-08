@@ -78,7 +78,7 @@
         const host = nav || sidebar;
         const material = [...host.querySelectorAll(':scope > details')].find(item => item.querySelector('summary')?.textContent.includes('Nguyên Liệu'));
         if (material) material.after(diary); else host.append(diary);
-        host.append(group('Kế hoạch', [['Định Hình','/production/schedule','▦'],['Bế Dán · Chưa triển khai','/production/be-dan','◫'],['Dữ liệu nền','/production/planning','⚙'],['Giờ làm / nghỉ mặc định','/production/calendar-settings','◷'],['Chuẩn bị nhựa','/production/materials','▤']]));
+        host.append(group('Kế hoạch', [['Định Hình','/production/schedule','▦'],['Dữ liệu nền','/production/planning','⚙'],['Lịch làm việc','/production/calendar-settings','◷'],['Chuẩn bị nhựa','/production/materials','▤'],['Bàn giao NVL','/production/handovers','⇄'],['Truy xuất','/production/trace','⌕']]));
       }
       const qcLinks = [];
       if (['PRODUCTION_EDIT','QC_VIEW','QC_CREATE','QC_EDIT'].some(code => user.permissions.includes(code))) { qcLinks.push(['Kiểm mẫu trước chạy','/production/samples','✓']); qcLinks.push(['Cần bổ sung','/production/pending','!']); }

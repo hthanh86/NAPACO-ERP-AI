@@ -39,6 +39,8 @@ from app.modules.production.forming_api import router as forming_router
 app.include_router(forming_router)
 from app.modules.production.pending_api import router as pending_router
 app.include_router(pending_router)
+from app.modules.production.trace_api import router as trace_router
+app.include_router(trace_router)
 static = StaticFiles(directory=FRONTEND_ROOT)
 
 

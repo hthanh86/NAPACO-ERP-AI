@@ -97,7 +97,13 @@ def compare_metrics(left,right,mode):
 
 def view(db,day,mode,**scope):
     row=daily.get_day(db,day)
-    if not row or not row.initial_plan_id:fail('Ngày này chưa chốt bản đầu ngày; không có bản nền để so sánh.',404)
+    if not row or not row.initial_plan_id:
+        # Ngày không lưu kế hoạch: trả Gantt rỗng (chỉ đọc), không lỗi.
+        workspace=schedule_view.project(db,None,{},0,**scope,read_only=True)
+        workspace['comparison']={'mode':mode,'day':day,'empty':True,'baseline_id':None,'baseline_version':None,'baseline_closed_at':None,
+            'update_id':None,'update_version':None,'rows':[],'actual_data_updated_at':None,'actual_retrieved_at':None,'actual_update_time_complete':True}
+        workspace['day']=daily.metadata(row,day);workspace['run_labels']={}
+        return encoded(workspace)
     baseline=db.get(SchedulePlan,row.initial_plan_id)
     if not baseline.context:fail('Bản lịch sử thiếu ngữ cảnh snapshot, không ghép dữ liệu hiện hành vào lịch sử.',409)
     workspace=schedule_view.project(db,baseline.result,baseline.request,baseline.version,**scope,frozen_context=baseline.context,read_only=True)
