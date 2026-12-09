@@ -162,9 +162,15 @@ def preparation(db,*,q='',customer_id='',start=None,end=None,has_hold=None,stand
     received=select(FilmReceipt.line_id,func.sum(FilmReceipt.quantity).label('kg')).group_by(FilmReceipt.line_id).subquery()
     expected={r['id']:dict(r) for r in db.execute(select(FilmLine.id,FilmLine.po_id,FilmLine.material_id,
         FilmLine.quantity.label('ordered_kg'),func.coalesce(received.c.kg,0).label('received_kg'),
-        FilmLine.delivery_date,FilmLine.status).outerjoin(received,received.c.line_id==FilmLine.id)
-        .outerjoin(FilmPO,FilmPO.id==FilmLine.po_id).where(FilmLine.id.in_(expected_ids),
+        FilmLine.delivery_date,FilmLine.status,FilmLine.resin,FilmMaterial.grade,FilmMaterial.color,FilmMaterial.thickness,
+        FilmMaterial.width,FilmMaterial.esd).outerjoin(received,received.c.line_id==FilmLine.id)
+        .outerjoin(FilmPO,FilmPO.id==FilmLine.po_id).outerjoin(FilmMaterial,FilmMaterial.id==FilmLine.material_id)
+        .where(FilmLine.id.in_(expected_ids),
             or_(FilmPO.status.is_(None),FilmPO.status!='Hủy'),FilmLine.status!='Hủy')).mappings()}
+    for e in expected.values():  # Quy cách nguồn dự kiến cùng định dạng receipt_specs.
+        e['spec']='/'.join(str(v) for v in [e.pop('resin'),grade_label(e.pop('grade')),e.pop('color'),
+            f"{e['thickness'].normalize():f}*{e['width'].normalize():f}" if e['thickness'] and e['width'] else None,e.pop('esd')] if v)
+        e.pop('thickness');e.pop('width')
     for row in rows:
         remaining=max(materials.ZERO,materials.decimal(row['quantity'])-materials.decimal(row['produced']))
         row['remaining_to_produce']=str(remaining)

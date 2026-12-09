@@ -19,3 +19,5 @@
 @media(max-width:650px){#sourceSearch.source-filters{grid-template-columns:repeat(2,minmax(0,1fr))}#sourceSearch .source-query{grid-column:1/-1;grid-row:auto}#detail table{table-layout:auto}}
 
 .iqc-ok{color:#15803d}.iqc-pending{color:#dc2626}
+
+#rows td .nowrap{white-space:nowrap}
